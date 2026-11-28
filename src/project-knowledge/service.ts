@@ -643,6 +643,8 @@ export interface SaveEntityInput {
   payloadSourceArtifactId?: string;
   payloadDepackedArtifactId?: string;
   payloadAsmArtifactIds?: string[];
+  /** Ids to take OFF the payload's asm links, applied after the union with the existing ones. */
+  payloadAsmArtifactIdsRemove?: string[];
   payloadContentHash?: string;
   payloadLoaderModelId?: string;
   /** Spec 750 Decision 7 — which row of which table claims this payload. */

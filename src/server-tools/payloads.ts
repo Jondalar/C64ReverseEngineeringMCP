@@ -549,11 +549,12 @@ export function registerPayloadTools(server: McpServer, ctx: ServerToolContext):
 
   server.tool(
     "link_payload_to_asm",
-    "Attach an ASM artifact to a payload entity when the automatic stem-match is wrong. Use after registering a disassembly that covers a payload's bytes. Not for creating the payload (use the extraction tools) or generic entity links (use link_entities). Inputs: payload id, asm artifact id. Returns: updated payload. Idempotent.",
+    "Attach an ASM artifact to a payload entity when the automatic stem-match is wrong. Use after registering a disassembly that covers a payload's bytes. Not for creating the payload (use the extraction tools) or generic entity links (use link_entities). Inputs: payload id, asm artifact id, optional remove=true to take that asm artifact off the payload instead of adding it (the artifact stays registered; once off, unregister_files can take a superseded listing out). Returns: updated payload. Idempotent.",
     {
       project_dir: z.string().optional(),
       payload_id: z.string(),
       asm_artifact_id: z.string(),
+      remove: z.boolean().optional().describe("true = take this asm artifact off the payload instead of adding it; the artifact itself stays registered."),
     },
     safeHandler("link_payload_to_asm", async (args) => {
       const projectRoot = ctx.projectDir({ projectDir: args.project_dir });
@@ -564,6 +565,19 @@ export function registerPayloadTools(server: McpServer, ctx: ServerToolContext):
       if ("refusal" in found) throw new Error(found.refusal);
       const payload = found.payload;
       const next = new Set(payload.payloadAsmArtifactIds ?? []);
+      if (args.remove) {
+        if (!next.has(args.asm_artifact_id)) {
+          return textContent(`payload ${payload.id} does not link ${args.asm_artifact_id}; nothing changed (still ${next.size} asm artifact(s)).`);
+        }
+        next.delete(args.asm_artifact_id);
+        service.saveEntity({
+          id: payload.id,
+          kind: payload.kind,
+          name: payload.name,
+          payloadAsmArtifactIdsRemove: [args.asm_artifact_id],
+        });
+        return textContent(`payload ${payload.id} now links ${next.size} asm artifact(s).`);
+      }
       next.add(args.asm_artifact_id);
       service.saveEntity({
         id: payload.id,

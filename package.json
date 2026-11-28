@@ -244,6 +244,7 @@
     "smoke:900": "node scripts/ensure-built.mjs mcp && node scripts/smoke-900-scenario-run.mjs",
     "e2e:865": "node scripts/ensure-built.mjs all && node scripts/e2e-865-disasm-raw.mjs",
     "e2e:issue123-payload-address-filter": "node scripts/ensure-built.mjs all && node scripts/e2e-issue123-payload-address-filter.mjs",
+    "e2e:issue147-unlink-payload-asm": "node scripts/ensure-built.mjs mcp && node scripts/e2e-issue147-unlink-payload-asm.mjs",
     "e2e:issue124-loader-lens-gate-project": "node scripts/ensure-built.mjs mcp && node scripts/e2e-issue124-loader-lens-gate-project.mjs",
     "e2e:867-window": "node scripts/ensure-built.mjs all && node scripts/e2e-867-window.mjs",
     "e2e:915-seeds": "node scripts/ensure-built.mjs all && node scripts/e2e-915-seeds.mjs",
