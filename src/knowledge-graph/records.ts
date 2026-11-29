@@ -127,7 +127,7 @@ function evidenceRefsOf(v: unknown): EvidenceRef[] | undefined {
 
 // ------------------------------------------------------------------ inputs (what the service's save* methods hand in)
 
-export type EntityInput = Partial<Omit<EntityRecord, "kind" | "name">> & { kind: EntityRecord["kind"]; name: string };
+export type EntityInput = Partial<Omit<EntityRecord, "kind" | "name">> & { kind: EntityRecord["kind"]; name: string; payloadAsmArtifactIdsRemove?: string[] };
 /** `addressRange: null` removes the stored range; omitted leaves it as it is. */
 export type FindingInput = Partial<Omit<FindingRecord, "kind" | "title" | "addressRange">> & { kind: FindingRecord["kind"]; title: string; addressRange?: FindingRecord["addressRange"] | null };
 export type RelationInput = Partial<Omit<RelationRecord, "kind" | "title" | "sourceEntityId" | "targetEntityId">> & { kind: RelationRecord["kind"]; title: string; sourceEntityId: string; targetEntityId: string; tags?: string[] };
@@ -501,7 +501,8 @@ export class KnowledgeRecords {
       evidence: input.evidence ?? existing?.evidence ?? [],
       artifactIds: uniq([...(input.artifactIds ?? []), ...(existing?.artifactIds ?? [])]),
       relatedEntityIds: uniq([...(input.relatedEntityIds ?? []), ...(existing?.relatedEntityIds ?? [])]),
-      payloadAsmArtifactIds: uniq([...(input.payloadAsmArtifactIds ?? []), ...(existing?.payloadAsmArtifactIds ?? [])]),
+      payloadAsmArtifactIds: uniq([...(input.payloadAsmArtifactIds ?? []), ...(existing?.payloadAsmArtifactIds ?? [])])
+        .filter((id) => !(input.payloadAsmArtifactIdsRemove ?? []).includes(id)),
       mediumSpans: input.mediumSpans ?? existing?.mediumSpans ?? [],
       tags: uniq([...(input.tags ?? []), ...(existing?.tags ?? [])].map(canonicalTag)),
       aliases: [...aliasUnion].sort(),
