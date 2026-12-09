@@ -17,6 +17,85 @@ expected one.
 
 ---
 
+## Quick start, step by step
+
+The shortest path from nothing to a working project with Claude Code. Every step ends with
+a check; do not go on until it passes. The sections after this one explain each part in
+full.
+
+**1. Node.js 22 LTS or newer.** Install it from <https://nodejs.org/en/download>. Check:
+
+```
+node -v
+```
+
+**2. Git.** Install it from <https://git-scm.com/downloads> (on Windows, Scoop or winget
+work too). Check:
+
+```
+git --version
+```
+
+**3. C64RE.** Nothing to install; `npx` fetches it. Check:
+
+```
+npx -y @trex64/c64re --version
+```
+
+**4. The runtime (TRX64).** Fetch the daemon pinned to this C64RE:
+
+```
+npx -y @trex64/c64re runtime install
+```
+
+**5. ROMs.** Put your own ROM images in `~/.trx64/roms` (Windows:
+`C:\Users\<you>\.trx64\roms`). That folder survives runtime upgrades. The names must be
+exactly these:
+
+| File | Needed for |
+|---|---|
+| `kernal-901227-03.bin` | the C64 (required) |
+| `basic-901226-01.bin` | the C64 (required) |
+| `chargen-901225-01.bin` | the C64 (required) |
+| `dos1541-325302-01+901229-05.bin` (or `1541.bin`) | a working 1541 drive |
+| `dos1581-318045-02.bin` (or `1581.bin` / `1581.rom`) | a 1581 drive (`.d81`), optional |
+
+**6. A project folder, connected to Claude Code.** Make an empty folder (put your disk or
+cartridge image in it if you have one) and write its `.mcp.json`:
+
+```
+npx -y @trex64/c64re mcp-config --project /path/to/your/re-project
+```
+
+**7. Initialise the project.** This step is easy to miss, and nothing else works without
+it. Start Claude Code in the project folder:
+
+```
+cd /path/to/your/re-project
+claude
+```
+
+Approve the `c64-re` server when Claude Code asks, check with `/mcp` that it shows as
+connected, then ask:
+
+```
+Run project_init for this project, then project_status.
+```
+
+Check: `knowledge/project.json` now exists in the project folder. `project_init` also
+creates the git repository; you do not need to run `git init` yourself.
+
+**8. The workbench (optional).**
+
+```
+npx -y @trex64/c64re ui --project /path/to/your/re-project
+```
+
+Open <http://localhost:4310>. If it shows `Project metadata missing in
+…knowledge/project.json. Run initProject() first.`, step 7 has not run for this folder.
+
+---
+
 ## 1. C64RE
 
 ### Prerequisites
