@@ -101,6 +101,9 @@ Details: [workflow](docs/workflow.md) · [roles](docs/agent-doctrine.md) ·
 
 ## Setup
 
+New here? Follow **[Quick start, step by step](INSTALL.md#quick-start-step-by-step)**:
+eight steps from nothing to a working project, each with a check.
+
 ```bash
 npx -y @trex64/c64re          # the server
 npx @trex64/c64re runtime install   # the machine it drives
