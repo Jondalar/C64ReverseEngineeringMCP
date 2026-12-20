@@ -135,15 +135,15 @@ do when it does not work: **[INSTALL.md](INSTALL.md)**.
 
 ## Starting and stopping
 
-C64RE starts what it needs by itself: the runtime when a runtime tool first needs it, the
-C64 Ultimate bridge when you select a device, a private machine for a sandbox run or session. Every
+C64RE starts what it needs by itself: the runtime when a runtime tool first needs it, or
+a private machine for a sandbox run or session. Every
 process it starts is entered in a ledger under `~/.c64re/processes/`, with its start time
 and command line, so nothing is hunted by hand.
 
 ```bash
 c64re status     # what runs: kind, pid, port, project, who started it, uptime, idle deadline,
                  # the selected runtime and the hold
-c64re down       # shut everything down: the workbench, the bridges, the sandboxes, the runtime
+c64re down       # shut everything down: the workbench, the sandboxes, the runtime (a held C64 Ultimate is let go)
 c64re up         # start the runtime again (`c64re ui` starts the workbench)
 ```
 
@@ -178,34 +178,37 @@ and the live runtime view are the same app. The daemon owns the clock, monitor, 
 traces; browser and MCP are both clients, so a reload never resets a session.
 
 **A C64 Ultimate instead of the emulator.** The top bar names the runtime the workbench
-drives: "TRX64 (emulator)" unless you chose otherwise. Open it and the workbench scans the
-network for Ultimates (a UDP broadcast to port 64; Rescan repeats it). Every device that
-answers is listed with its reason:
+drives: "TRX64 (emulator)" unless you chose otherwise. Open it, enter the device's address,
+its port (4312 unless you forwarded it) and its token, and press Select. The token is the one
+of the device's UI service (its settings page); it is kept in memory for as long as this
+process holds the board and is never written anywhere. Check asks the device what it is
+(ready, needs its token, held) without selecting it. Nothing is scanned for and nothing
+connects to a board until you press one of the two.
 
-- **ready**: it runs the TRX64 core and the `trxmon` app. Select it.
-- **monitor not running**: it has the core, `trxmon` is not started. **Start monitor**
-  starts it over the device's REST API (from `/Flash/apps/trxmon.u2a`).
-- **greyed out**: a stock core, an app that answered something else, or a device that wants
-  its REST password. The password is asked once, kept in memory for this session, and never
-  written anywhere.
+A board has one holder: the process that selected it. The device serves one connection, so
+the workbench, the assistant's session and any other C64RE process on the machine do not
+share it; whoever did not select it reads "held by <client> since <time>" and connects to
+nothing. When the holder has ended the board reads "selected, not held" and only a select
+(Take) holds it again — nothing takes it by itself. If the device ends the connection (its
+gate asks for the token, a timeout, power off) the holder says why, lets go and does not
+reconnect. When the workbench is the holder, its page shows the board's picture and sound;
+when the assistant holds it, the workbench shows who does.
 
 Switching asks first, as switching a project does: the machine changes, so what is on screen
 becomes another machine's. The choice belongs to the machine, not to the page: the assistant
 and the workbench follow a switch made by either, and the page says so when the assistant
-made it. A device is served by a bridge (`c64re c64u-bridge`), a process of its own that
-holds the device's connection and speaks the runtime's protocol: the page connects to it
-directly and the assistant uses it at the same time, so both drive the one machine. The
-device sends picture and sound over UDP to the machine running the bridge: free ports
-(or `C64RE_C64U_VIDEO_PORT` / `C64RE_C64U_AUDIO_PORT`);
-`C64RE_C64U_STREAM_HOST` (or `stream_host` on `runtime_backend select`) names this machine's
-address when the automatic choice is wrong for the device's network. While the device's machine is paused (breakpoint, freeze, scrub)
-it sends no video: the Live tab keeps the last frame and marks it PAUSED, with its age.
+made it. The device sends picture and sound over UDP to the machine that holds it: free ports
+(or `C64RE_C64U_VIDEO_PORT` / `C64RE_C64U_AUDIO_PORT`); the stream host field (or
+`stream_host` on `runtime_backend select`, or `C64RE_C64U_STREAM_HOST`) names this machine's
+address when the automatic choice is wrong for the device's network. While the device's
+machine is paused (breakpoint, freeze, scrub) it sends no video: the Live tab keeps the last
+frame and marks it PAUSED, with its age.
 
 Two things to know. Media, PRGs and cartridges reach a device only if the exact same bytes
 passed a run in the emulator with at least one `Then` check (`c64re scenario run`, or
 `runtime_sandbox_run` with a `Then`); anything else is refused with the file name and what is
-missing. And the app's RPC port (4312) has no password even when the device's REST has one:
-anyone on the network can reach it, and the device row says so.
+missing. And a method the device does not list is refused by name with the way out: the
+assistant never guesses at a machine it cannot ask.
 
 **In the project folder itself**, starters so nobody has to remember any of the above.
 `project_init` does not write them; you ask for them, for the system you use: tell the

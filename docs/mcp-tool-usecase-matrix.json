@@ -3045,7 +3045,7 @@
       "tier": "default",
       "role": "runtime-control",
       "swimlane": "entry-project-baseline",
-      "useWhen": "The work has to run on a C64 Ultimate instead of the emulator, or you need to know which one the runtime_* tools are driving. Probes the boards you name (each with its reason: offered, held, token needed), and selects the board (with its token) or the emulator again; the process that selects a board holds it, every other C64RE process answers "held by". The choice is explicit; nothing falls back or switches by itself.",
+      "useWhen": "The work has to run on a C64 Ultimate instead of the emulator, or you need to know which one the runtime_* tools are driving. Lists the Ultimates that answer (each with its reason: stock core, our core without the monitor app, offered), probes one, starts the monitor app over REST, and selects the device or the emulator again. The choice is explicit; nothing falls back or switches by itself.",
       "notFor": "A machine of your own (runtime_sandbox_run, runtime_scene_reel — always the emulator), or the state of the machine you are driving (runtime_session_status names the backend).",
       "adjacentTools": [
         "runtime_session_status",
