@@ -50,7 +50,8 @@ const env = process.env;
 const inputs = {
   ue2emu: env.C64RE_E2E_UE2EMU ?? join(HOME, "Development/u64-emulator/target/release/ue2emu"),
   roms: env.C64RE_E2E_ROMS ?? join(HOME, "Development/u64-emulator/firmware/1541ultimate/roms"),
-  build: env.C64RE_E2E_TRX64U ?? "/private/tmp/claude-501/s/272564650151/scratchpad/trx64u-u46p2",
+  // The firmware's CI build has no fixed home on this machine: name it every run.
+  build: env.C64RE_E2E_TRX64U ?? "(C64RE_E2E_TRX64U not set)",
   emuOps: env.C64RE_E2E_EMU_OPS ?? join(HOME, "Development/TRX64-Ultimate-u46/software/trx64u/tools"),
 };
 const needs = [
