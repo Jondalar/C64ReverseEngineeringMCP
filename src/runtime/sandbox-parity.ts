@@ -94,6 +94,7 @@ export const SANDBOX_PARITY: Readonly<Record<string, ParityVerdict>> = {
   runtime_media_unmount: session,
   runtime_media_persist: session,
   runtime_media_swap: session,
+  runtime_folder_device: session,
   runtime_swap_disk_and_continue: session,
   runtime_media_list_paths: files,
   runtime_media_browse: files,

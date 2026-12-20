@@ -173,7 +173,7 @@ export const DEFAULT_TOOLS: ReadonlySet<string> = new Set<string>([
   // alternative to killing the process. Must be on the default surface next to start.
   "runtime_session_close",
   "runtime_media_browse", "runtime_media_mount",
-  "runtime_media_unmount", "runtime_media_persist", "runtime_media_swap",
+  "runtime_media_unmount", "runtime_media_persist", "runtime_media_swap", "runtime_folder_device",
   // BUG-027 Blocker 2 (Spec 744 §7.2) — high-level "Insert side N" answer:
   // eject→run→insert→run→RETURN→run as ONE call (atomic swap can't be sensed).
   "runtime_swap_disk_and_continue", "runtime_type",
