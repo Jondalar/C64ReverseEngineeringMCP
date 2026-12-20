@@ -43,8 +43,9 @@ export async function uploadBytes(call: RpcCall, name: string, bytes: Uint8Array
     throw new UploadRefusal(`${name}: ${bytes.length} bytes is over the device's upload maximum of ${limits.maxUpload} bytes (its ping limits.max_upload) — nothing was sent to the device`);
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const begin = await call("upload/begin", { name, size: bytes.length, sha256 }, 15000) as { id?: number; max_chunk?: number };
-  if (typeof begin?.id !== "number") throw new UploadRefusal(`${name}: upload/begin answered no id (${JSON.stringify(begin)})`);
+  // The id is the device's token for this upload ("u1" on trx64u): passed back as it came, never parsed.
+  const begin = await call("upload/begin", { name, size: bytes.length, sha256 }, 15000) as { id?: string | number; max_chunk?: number };
+  if (typeof begin?.id !== "string" && typeof begin?.id !== "number") throw new UploadRefusal(`${name}: upload/begin answered no id (${JSON.stringify(begin)})`);
   const id = begin.id;
   const chunk = num(begin.max_chunk) ?? limits.maxChunk;
   try {

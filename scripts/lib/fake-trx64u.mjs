@@ -127,12 +127,13 @@ function defaultRows(state) {
     "stream/stop": { gated: true, run: (p) => { delete state.streams[p.kind]; state.stopStreamSender(p.kind); return { kind: p.kind, stopped: true }; } },
     // uploads (§3.10)
     "upload/begin": { gated: true, run: (p) => {
-      if (state.upload) throw fail(-32013, `an upload is open already: end or abort u${state.upload.id}`);
+      if (state.upload) throw fail(-32013, `an upload is open already: end or abort ${state.upload.id}`);
       if (!p.name) throw fail(-32602, "upload/begin: name is required");
       if (typeof p.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(p.sha256)) throw fail(-32602, "upload/begin: sha256 is 64 hex characters");
       if (!(p.size > 0) || p.size > state.limits.max_upload) throw fail(-32013, `upload/begin: size ${p.size} is 0 or over the maximum ${state.limits.max_upload}`);
-      const id = ++state.uploads;
-      state.upload = { id, name: p.name, size: p.size, sha256: p.sha256, got: [], received: 0 };
+      const n = ++state.uploads;
+      const id = `u${n}`; // the device's id is a string ("u1"), as trx64u answers; the file is named <n>-<name>
+      state.upload = { id, n, name: p.name, size: p.size, sha256: p.sha256, got: [], received: 0 };
       return { id, max_chunk: state.limits.max_chunk };
     } },
     "upload/chunk": { gated: true, run: (p) => {
@@ -157,7 +158,7 @@ function defaultRows(state) {
       const head = all.subarray(0, 16).toString("latin1");
       const ext = head === "C64 CARTRIDGE   " ? "crt" : head.startsWith("GCR-1541") ? "g64" : all.length === 174848 ? "d64" : null;
       const base = String(u.name).replace(/\.[^.]*$/, "").slice(-48).replace(/[^A-Za-z0-9._-]/g, "_");
-      const path = `/SD/cores/trx64u/c64re/${u.id}-${ext ? `${base}.${ext}` : String(u.name).slice(-48).replace(/[^A-Za-z0-9._-]/g, "_")}`;
+      const path = `/SD/cores/trx64u/c64re/${u.n}-${ext ? `${base}.${ext}` : String(u.name).slice(-48).replace(/[^A-Za-z0-9._-]/g, "_")}`;
       state.files.set(path, all);
       return { path, size: all.length, sha256: sha };
     } },
