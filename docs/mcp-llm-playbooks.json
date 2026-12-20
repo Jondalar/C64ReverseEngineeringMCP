@@ -1513,6 +1513,20 @@
         },
         {
           "actor": "llm",
+          "action": "Turn what is owed into the plan: work packages in order, each with its own done-when, as the human agreed them. Each step of a package is a card whose done-when C64RE checks itself; the worker reports on its card with agent_record_step, a human gate is judged on the card, and a package closes only when every card of it is kept.",
+          "tools": [
+            "plan",
+            "card",
+            "agent_record_step"
+          ],
+          "persist": [
+            "plan",
+            "cards and their verdicts"
+          ],
+          "askHumanWhen": "the packages are not agreed, or a card waits for a human's decision"
+        },
+        {
+          "actor": "llm",
           "action": "Read the model back in one call — boundaries with their citations, what is open, what was already refuted — and assert or remove a boundary where the picture changed.",
           "tools": [
             "model_read",
