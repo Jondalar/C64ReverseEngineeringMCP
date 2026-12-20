@@ -402,9 +402,9 @@ function probeRuntimeWs(timeoutMs = 800): Promise<boolean> {
   });
 }
 
-// Spec 889 §11 — with a C64 Ultimate selected the page talks to the C64U bridge's WS, directly, as it
-// talks to the emulator daemon's; this server only names the endpoint (runtimeUrlFor). With the
-// emulator selected nothing below changes anything a page sees.
+// Spec 923 D7 — with a C64 Ultimate selected the page talks to the WS of the process that HOLDS it: this
+// server's own door when it ran the select, nothing when another process holds it (runtimeUrlFor names the
+// reason). With the emulator selected nothing below changes anything a page sees.
 process.env.C64RE_PROCESS_ROLE ??= "the workbench";
 
 const server = createServer((req, res) => {
@@ -928,7 +928,7 @@ const server = createServer((req, res) => {
           const payload = JSON.parse(body) as { sessionId?: string; command?: string };
           const { monitorExecWithNames } = await import("./monitor-names-route.js");
           const input = { sessionId: payload.sessionId, command: String(payload.command ?? "") };
-          // The runtime the page talks to: the emulator daemon, or the C64U bridge (same wire).
+          // The runtime the page talks to: the emulator daemon, or this workbench's door to the board it holds (same wire).
           const rt = await runtimeUrlFor({ emulatorWsUrl: RUNTIME_WS_URL });
           if (rt.error) throw new Error(rt.error);
           const r = await monitorExecWithNames(input, options.projectDir, rt.runtimeWsUrl);

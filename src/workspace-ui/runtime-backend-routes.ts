@@ -1,26 +1,25 @@
-// Spec 889 §2 / §4 / §11 — the workbench's door to the runtime backend.
+// Spec 923 D7 — the workbench's door to the runtime backend.
 //
-// The browser reaches the runtime DIRECTLY, always: `/api/config` names the WS endpoint — the
-// emulator daemon's, or the C64U bridge's when a C64 Ultimate is selected (the bridge speaks the
-// same wire, so the page cannot tell the difference except by backend name and the audio rate).
-// This server proxies nothing for the page; it only knows which endpoint is the selection, and
-// offers the selection's API:
+// The browser reaches the runtime DIRECTLY: `/api/config` names the WS endpoint — the emulator daemon's, or,
+// when this workbench holds a C64 Ultimate, the WS of this process that serves the board's picture on the
+// daemon's wire (holder-server.ts). This server proxies nothing for the page; it knows which endpoint is the
+// selection, and offers the selection's API:
 //
-//   GET  /api/runtime/backend              which backend is active, which URL the page connects to
-//   GET|POST /api/runtime/devices          find + probe Ultimates (every answering device, with its reason)
+//   GET  /api/runtime/backend              which backend is active, who holds it, which URL the page connects to
+//   GET|POST /api/runtime/devices          probe named hosts (nothing is scanned for; only on the human's ask)
 //   POST /api/runtime/backend/select       choose emulator | c64u (asks first: 409 until `confirmed`)
 //
-// The selection is the MACHINE's (backend.ts: one file every C64RE process follows), so a switch
-// made by the assistant shows up here, and one made here is followed by the assistant. A C64 Ultimate
-// is HELD by the process that selected it (Spec 923); this server holds it only when it ran the select,
-// and answers "held by …" otherwise. The device's token lives in the holder's memory only — never in a
-// file, never in a reply. (The workbench's own picture of a held board is not served yet.)
+// The selection is the MACHINE's (backend.ts: one file every C64RE process follows). A C64 Ultimate is HELD by
+// the process that selected it: this server holds it only when it ran the select, and answers "held by …"
+// otherwise, without opening a connection. The device's token comes in the select body, lives in the holder's
+// memory only — never in a file, never in a reply, never in a log.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  activeBackend, activeIdentity, currentSelection, heldText, listDevices, selectBackend,
+  activeBackend, activeIdentity, currentSelection, heldBackend, heldText, listDevices, selectBackend,
   type BackendIdentity, type DeviceRow,
 } from "../runtime/backend.js";
+import { holderUrlFor, stopHolderServer } from "../runtime/c64u/holder-server.js";
 
 // ---- HTTP routes -----------------------------------------------------------------------------------
 
@@ -70,19 +69,34 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 function validHost(h: string | undefined): h is string { return !!h && /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(h); }
 
 /**
- * The endpoint a page connects to for the runtime: the emulator's, as it always was. A C64 Ultimate has no
- * endpoint of its own any more — the holder process owns the connection — so a page that finds one selected
- * gets the reason (who holds it, or that nobody does) instead of an address.
+ * The endpoint a page connects to for the runtime: the emulator's, as it always was. A C64 Ultimate is held by
+ * one process: when this workbench holds it, its browser gets the board's picture on a WS of this process
+ * (the TRX64 wire, answered from the held connection); otherwise the page gets the reason — who holds it, or
+ * that nobody does — instead of an address.
  */
 export async function runtimeUrlFor(ctx: Pick<RouteContext, "emulatorWsUrl">): Promise<{ kind: "emulator" | "c64u"; runtimeWsUrl: string; key: string; error?: string; seq?: number; by?: string }> {
   const sel = currentSelection();
-  if (sel.kind === "emulator") return { kind: "emulator", runtimeWsUrl: ctx.emulatorWsUrl, key: sel.key, error: sel.error, seq: sel.seq, by: sel.by };
-  const error = sel.holder === "this"
-    ? `this workbench holds C64 Ultimate ${sel.host}; showing its picture here is not available yet`
-    : sel.holder === "other" && sel.heldBy
-      ? heldText(sel.heldBy)
-      : `C64 Ultimate ${sel.host} is selected, not held — runtime_backend select backend=c64u host=${sel.host} takes it`;
+  if (sel.kind === "emulator") { void stopHolderServer(); return { kind: "emulator", runtimeWsUrl: ctx.emulatorWsUrl, key: sel.key, error: sel.error, seq: sel.seq, by: sel.by }; }
+  const backend = sel.holder === "this" ? heldBackend() : undefined;
+  if (backend) {
+    try { return { kind: "c64u", runtimeWsUrl: await holderUrlFor(backend), key: sel.key, seq: sel.seq, by: sel.by }; }
+    catch (e) { return { kind: "c64u", runtimeWsUrl: "", key: sel.key, error: `C64 Ultimate ${sel.host}: this workbench holds it but could not open its browser door: ${e instanceof Error ? e.message : String(e)}`, seq: sel.seq, by: sel.by }; }
+  }
+  void stopHolderServer();
+  const error = sel.holder === "other" && sel.heldBy
+    ? heldText(sel.heldBy)
+    : `C64 Ultimate ${sel.host} is selected, not held — select it here (host, port, token) to take it`;
   return { kind: "c64u", runtimeWsUrl: "", key: sel.key, error, seq: sel.seq, by: sel.by };
+}
+
+/** Who holds the selected board, for the selector: this workbench, another process (with since), nobody (then "take" is offered). */
+function holderView(): Record<string, unknown> | undefined {
+  const sel = currentSelection();
+  if (sel.kind !== "c64u") return undefined;
+  const base = { host: sel.host, rpcPort: sel.rpcPort };
+  if (sel.holder === "other" && sel.heldBy) return { ...base, state: "other", heldBy: sel.heldBy, text: heldText(sel.heldBy), canTake: false };
+  if (sel.holder === "this") return { ...base, state: "this", canTake: false };
+  return { ...base, state: "none", text: `C64 Ultimate ${sel.host} is selected, not held`, canTake: true };
 }
 
 let viewCache: { key: string; at: number; identity?: BackendIdentity } | undefined;
@@ -100,6 +114,7 @@ async function backendView(ctx: RouteContext): Promise<Record<string, unknown>> 
     emulatorWsUrl: ctx.emulatorWsUrl,
     identity: viewCache.identity,
     selection: { key: u.key, seq: u.seq, by: u.by },
+    holder: holderView(),
     ...(u.error ? { envError: u.error } : {}),
   };
 }
@@ -171,6 +186,7 @@ export function handleRuntimeBackendRoute(req: IncomingMessage, res: ServerRespo
         try {
           r = await selectBackend(spec.kind === "emulator" ? { kind: "emulator" } : { kind: "c64u", host: spec.host, rpcPort: spec.rpcPort }, {
             token: str(body.token),
+            streamHost: validHost(str(body.streamHost ?? body.stream_host)) ? str(body.streamHost ?? body.stream_host) : undefined,
             paused: body.paused === true,
             projectDir: ctx.projectDir,
           });

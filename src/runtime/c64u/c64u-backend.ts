@@ -370,6 +370,7 @@ export class C64UBackend extends RuntimeMethods {
       if (this.closed || this.link !== link || !this.connected) return;
       this.connected = false;
       this.lostReason = reason;
+      this.fireClosed();
       for (const h of this.lostHandlers) { try { h(reason); } catch { /* a listener must not break the link */ } }
     });
     await link.open();
@@ -378,6 +379,10 @@ export class C64UBackend extends RuntimeMethods {
   /** Why the device ended our connection, when it did (nothing reconnects after that). */
   lostReason: string | undefined;
   private readonly lostHandlers = new Set<(reason: string) => void>();
+  private readonly closedHandlers = new Set<() => void>();
+  /** Called once when this backend lets go (released, ended by the device, process ending). */
+  onClosed(h: () => void): void { this.closedHandlers.add(h); }
+  private fireClosed(): void { const hs = [...this.closedHandlers]; this.closedHandlers.clear(); for (const h of hs) { try { h(); } catch { /* */ } } }
   onLost(h: (reason: string) => void): () => void { this.lostHandlers.add(h); return () => { this.lostHandlers.delete(h); }; }
 
   /** The held connection; one the device ended is not reopened — the call says why it ended. */
@@ -409,6 +414,7 @@ export class C64UBackend extends RuntimeMethods {
   closeAndWait(): Promise<void> {
     this.closed = true;
     this.connected = false;
+    this.fireClosed();
     this.closing ??= (async () => {
       const pending = this.streamsStarting;
       if (pending) await pending.catch(() => undefined);
@@ -427,6 +433,7 @@ export class C64UBackend extends RuntimeMethods {
   dropNow(): void {
     this.closed = true;
     this.connected = false;
+    this.fireClosed();
     this.link?.terminate();
     this.link = null;
   }

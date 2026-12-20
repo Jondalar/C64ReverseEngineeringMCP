@@ -11,15 +11,26 @@ export interface ProjectConfig {
   runtimeWsUrl?: string;
 }
 
-/** Spec 889 — which runtime the page reaches, and what the workbench knows of it. */
+/** Who holds the selected C64 Ultimate: this workbench, another C64RE process (since when), or nobody — then the selector offers "take". */
+export interface HolderView {
+  host?: string;
+  rpcPort?: number;
+  state: "this" | "other" | "none";
+  heldBy?: { client: string; pid: number; since: string };
+  text?: string;
+  canTake: boolean;
+}
+
+/** Which runtime the page reaches, and what the workbench knows of it. */
 export interface BackendView {
   kind: "emulator" | "c64u";
-  /** What the page connects to: the emulator daemon's WS, or the C64U bridge's with a C64 Ultimate selected. */
+  /** What the page connects to: the emulator daemon's WS, or — with a C64 Ultimate this workbench holds — this workbench's own door to it. Empty when another process holds the board. */
   runtimeWsUrl: string;
   emulatorWsUrl: string;
-  identity?: { kind: "emulator" | "c64u"; label: string; device?: { host: string; restPort: number; rpcPort?: number; board?: string; firmwareVersion?: string; trxmonVersion?: string } };
+  identity?: { kind: "emulator" | "c64u"; label: string; device?: { host: string; rpcPort?: number; product?: string; core?: string; firmwareVersion?: string; heldBy?: { client: string; pid: number; since: string } } };
   /** The machine-wide selection: `key` changes with every switch (by the page, the assistant or anyone), `by` says who made it. */
   selection?: { key: string; seq?: number; by?: string };
+  holder?: HolderView;
   streams?: { running: boolean; trouble?: string };
   envError?: string;
   notes?: string[];
@@ -27,17 +38,13 @@ export interface BackendView {
 
 export interface DeviceRowView {
   host: string;
-  restPort: number;
-  hostname?: string;
+  rpcPort: number;
   product?: string;
+  core?: string;
   firmware?: string;
-  board?: string;
-  outcome: "stock" | "core-no-monitor" | "offered" | "not-offered" | "unreachable";
+  outcome: "offered" | "not-offered" | "held" | "token" | "unreachable";
   reason: string;
   selectable: boolean;
-  action?: "start_monitor";
-  passwordProtected?: boolean;
-  held?: boolean;
 }
 
 export interface DevicesView {
@@ -201,17 +208,15 @@ async function postJsonRaw(path: string, payload: unknown): Promise<{ status: nu
 }
 
 export const api = {
-  /** Spec 889 — the runtime backend: which one, find devices, choose, start the monitor. The password goes to the server's memory, never to disk. */
+  /** The runtime backend: which one, who holds it, probe a named host, choose. The device's token goes to the server's memory, never to disk. */
   runtimeBackend: () => getJson<BackendView>("/api/runtime/backend"),
-  runtimeDevices: (body: { host?: string; restPort?: number; password?: string } = {}) => postJson<DevicesView>("/api/runtime/devices", body),
-  selectRuntimeBackend: async (body: { backend: "emulator" | "c64u"; host?: string; restPort?: number; password?: string; startMonitor?: boolean; confirmed?: boolean }): Promise<SelectOutcome> => {
+  runtimeDevices: (body: { host?: string; rpcPort?: number; token?: string } = {}) => postJson<DevicesView>("/api/runtime/devices", body),
+  selectRuntimeBackend: async (body: { backend: "emulator" | "c64u"; host?: string; rpcPort?: number; token?: string; streamHost?: string; confirmed?: boolean }): Promise<SelectOutcome> => {
     const r = await postJsonRaw("/api/runtime/backend/select", body);
     if (r.status === 409 && r.body?.needsConfirm) return { ok: false, status: 409, needsConfirm: true, from: r.body.from, to: r.body.to, error: r.body.error };
     if (r.status >= 400) return { ok: false, status: r.status, error: r.body?.error ?? `HTTP ${r.status}` };
     return { ok: true, status: r.status, notes: r.body.notes, view: r.body as BackendView };
   },
-  startRuntimeMonitor: (body: { host: string; restPort?: number; password?: string }) =>
-    postJson<{ started: boolean; note: string; device: DeviceRowView }>("/api/runtime/backend/start-monitor", body),
 
   /** Spec 804 — run a monitor command through C64RE (names in, names out). */
   monitorExec: (sessionId: string, command: string) => postJson<MonitorExecResult>("/api/monitor/exec", { sessionId, command }),

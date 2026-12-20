@@ -99,6 +99,9 @@ const ownClientNamed = (text: string): boolean => new RegExp(`c64re-(mcp|ui)-${p
 
 const roleOf = (): "mcp" | "ui" => (process.env.C64RE_PROCESS_ROLE === "the workbench" ? "ui" : "mcp");
 
+/** The board this process holds, for the one door that serves it on (the workbench's browser URL). */
+export function heldBackend(): C64UBackend | undefined { return held?.backend; }
+
 /** "C64 Ultimate <host> is held by <client> since <time>" — the sentence every other process answers with. */
 export function heldText(h: HolderRecord): string { return `C64 Ultimate ${h.host} is held by ${h.client} since ${h.since}`; }
 
