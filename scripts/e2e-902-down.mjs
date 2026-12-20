@@ -2,8 +2,9 @@
 // Spec 902 — `c64re down` / `up` / `status`, the process ledger, the hold, the platform layer.
 //
 // Acceptance (spec §4), end to end, on a state directory, ports and daemons of this run's own:
-//   A  the whole shutdown: a daemon started by an MCP tool, the UI, a C64 Ultimate bridge on a fake
-//      device, a sandbox — `down` ends all of them, ps/lsof show nothing, the selection is gone
+//   A  the whole shutdown: a daemon started by an MCP tool, the UI, a C64 Ultimate held by an MCP
+//      server (fake trx64u), a sandbox — `down` ends the ledger's processes, the holder lets go of the board, the
+//      selection and the holder file are gone, ps/lsof show nothing
 //   B  down stays down: a tool call, an MCP restart and the UI dev server start nothing and answer
 //      with the hold; `up` starts the daemon again and clears the hold
 //   C  a foreign process on the runtime port survives and is named; the exit code is non-zero
@@ -12,7 +13,7 @@
 //   F  the grace: a hard stop is used only after it; the Windows order (ask, wait, stop) is walked
 //      on this machine too (C64RE_DOWN_ASK_FIRST=1) and through the layer's own fakes
 //   G  --project and --keep: partial downs end part and write no hold
-//   H  the UI's shutdown request is local-only; a bridge answers daemon/shutdown
+//   H  the UI's shutdown request is local-only
 //   I  no process C64RE starts opens a console window; the parsers read what Windows prints
 //
 // The daemon is the real trx64-daemon when there is one (C64RE_RUNTIME_BIN, or the sibling build) and
@@ -28,7 +29,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { request } from "node:http";
-import { startFakeUltimate } from "./lib/fake-ultimate.mjs";
+import { startFakeTrx64u } from "./lib/fake-trx64u.mjs";
 import { startMcp } from "./lib/mcp-stdio.mjs";
 import { processes } from "./lib/processes.mjs";
 import { testTmpDir } from "./lib/neutral-tmp.mjs";
@@ -66,7 +67,6 @@ new ProjectKnowledgeService(PROJ2).initProject({ name: "902-other" });
 const { platformProc, PlatformProc, parsePosixPs, parseWindowsProcs, parseLsof, parseSs, parseNetTcp, parseNetstat, graceMs } = await dist("runtime/platform-proc.js");
 const ledger = await dist("runtime/process-ledger.js");
 const holdMod = await dist("runtime/hold.js");
-const stateMod = await dist("runtime/c64u-bridge/state.js");
 
 // ── the runtimes this run can use ───────────────────────────────────────────────────────────────
 const STUB = join(ROOT, "scripts/lib/stub-daemon-902.mjs");
@@ -134,7 +134,7 @@ async function sweep(w) {
 // A runtime for the whole of A and B, once with the stub and once with the real daemon.
 async function acceptance(label, bin, extraEnv = {}) {
   head(`A/B  the whole shutdown, and down stays down — ${label}`);
-  const sim = await startFakeUltimate({ capabilities: "object" });
+  const sim = await startFakeTrx64u({});
   const RT = await freePort();
   const HTTP = await freePort();
   const VITE = await freePort();
@@ -163,10 +163,10 @@ async function acceptance(label, bin, extraEnv = {}) {
 
     // a C64 Ultimate (fake) selected
     await mcp.call("agent_onboard", { project_dir: PROJ });
-    const sel = await mcp.call("runtime_backend", { action: "select", backend: "c64u", host: `127.0.0.1:${sim.restPort}` });
-    check(/Selected: C64 Ultimate/.test(sel), "a C64 Ultimate is selected (a fake device)", sel.slice(0, 200));
-    const bridgeRec = w.ledgerRecords().find((r) => r.kind === "bridge");
-    check(!!bridgeRec && !!bridgeRec.port && bridgeRec.device === `127.0.0.1:${sim.restPort}`, "the bridge records itself: kind bridge, port, device", JSON.stringify(bridgeRec));
+    const sel = await mcp.call("runtime_backend", { action: "select", backend: "c64u", host: `127.0.0.1:${sim.port}` });
+    check(/Selected: C64 Ultimate/.test(sel) && sim.holder !== null, "a C64 Ultimate is selected (a fake trx64u); the MCP server holds it", sel.slice(0, 200));
+    const holdRec = JSON.parse(readFileSync(join(w.state, "c64u-holder.json"), "utf8"));
+    check(holdRec.pid === mcp.proc.pid && holdRec.host === "127.0.0.1" && !w.ledgerRecords().some((r) => r.kind === "bridge"), "the holder file names the MCP server process; no second process serves the board", JSON.stringify(holdRec));
     check(w.selectionExists(), "runtime-selection.json exists");
 
     // a sandbox
@@ -177,27 +177,28 @@ async function acceptance(label, bin, extraEnv = {}) {
 
     // status says what runs
     const status = await w.cli(["status"]);
-    check(status.code === 0 && /daemon/.test(status.out) && /bridge/.test(status.out) && /ui-server/.test(status.out) && /sandbox/.test(status.out) && /selection: C64 Ultimate/.test(status.out), "`c64re status` lists daemon, bridge, UI, sandbox and the selection", status.out.slice(0, 700));
+    check(status.code === 0 && /daemon/.test(status.out) && /ui-server/.test(status.out) && /sandbox/.test(status.out) && /selection: C64 Ultimate/.test(status.out), "`c64re status` lists daemon, UI, sandbox and the selection", status.out.slice(0, 700));
     const ps = await mcp.call("project_status", { project_dir: PROJ });
-    check(/Running \(c64re status\)/.test(ps) && /bridge/.test(ps) && /hold: none/.test(ps), "project_status carries the same section", ps.split("\n").filter((l) => /Running|bridge|hold/.test(l)).join(" | "));
+    check(/Running \(c64re status\)/.test(ps) && /hold: none/.test(ps), "project_status carries the same section", ps.split("\n").filter((l) => /Running|hold/.test(l)).join(" | "));
 
     // down
     const before = w.ledgerRecords();
-    const ports = [RT, HTTP, bridgeRec.port, sandbox.port];
+    const ports = [RT, HTTP, sandbox.port];
     const down = await w.cli(["down"]);
     console.log(down.out.split("\n").map((l) => `        ${l}`).join("\n"));
     check(down.code === 0, "`c64re down` exits 0", `${down.code} ${down.err.slice(0, 200)}`);
-    for (const kind of ["ui", "ui-server", "bridge", "sandbox", "daemon"]) {
+    for (const kind of ["ui", "ui-server", "sandbox", "daemon"]) {
       check(new RegExp(`(ended|gone) .*${kind} pid \\d+`).test(down.out), `the report lists the ${kind}`);
     }
     check(before.every((r) => !alive(r.pid)), "every process of the ledger is gone (kill -0)", before.map((r) => `${r.kind}:${r.pid}:${alive(r.pid)}`).join(" "));
     const stillListening = [];
     for (const p of ports) if (await listening(p)) stillListening.push(p);
-    check(stillListening.length === 0, "nothing listens on the runtime, UI, bridge or sandbox port (lsof / netstat)", stillListening.join(","));
-    check(!w.selectionExists(), "runtime-selection.json is gone");
+    check(stillListening.length === 0, "nothing listens on the runtime, UI or sandbox port (lsof / netstat)", stillListening.join(","));
+    check(!w.selectionExists() && !existsSync(join(w.state, "c64u-holder.json")), "runtime-selection.json and c64u-holder.json are gone");
+    check(await until(() => sim.holder === null, 5000), "the holding MCP server let go of the board (the fake trx64u sees its connection end)");
     check(w.ledgerRecords().length === 0, "the ledger is empty");
     check(w.holdExists(), "the hold is written");
-    const left = processes().map((p) => `${p.pid} ${p.command}`).filter((l) => l.includes(w.state) || l.includes(`--port ${RT}`) || l.includes(`--port ${bridgeRec.port}`));
+    const left = processes().map((p) => `${p.pid} ${p.command}`).filter((l) => l.includes(w.state) || l.includes(`--port ${RT}`));
     check(left.length === 0, "ps shows no process with this run's state directory or ports on its command line", left.join(" | ").slice(0, 300));
     check(down.out.includes("hold written"), "the report says the hold is written");
 
@@ -236,7 +237,7 @@ async function acceptance(label, bin, extraEnv = {}) {
     // the selection of a C64U clears a hold too
     const down2 = await w.cli(["down"]);
     check(down2.code === 0 && w.holdExists() && !(await listening(VITE)) && !(await listening(RT)), "a second `down` ends the dev server and the daemon", down2.out.slice(0, 600));
-    const sel2 = await (async () => { const m = startMcp({ root: ROOT, env: { ...w.env } }); await m.call("agent_onboard", { project_dir: PROJ }); const r = await m.call("runtime_backend", { action: "select", backend: "c64u", host: `127.0.0.1:${sim.restPort}` }); return { m, r }; })();
+    const sel2 = await (async () => { const m = startMcp({ root: ROOT, env: { ...w.env } }); await m.call("agent_onboard", { project_dir: PROJ }); const r = await m.call("runtime_backend", { action: "select", backend: "c64u", host: `127.0.0.1:${sim.port}` }); return { m, r }; })();
     check(/Selected: C64 Ultimate/.test(sel2.r) && !w.holdExists(), "selecting a C64 Ultimate clears the hold", sel2.r.slice(0, 200));
     sel2.m.stop();
     const ses = startMcp({ root: ROOT, env: { ...w.env } });
@@ -396,7 +397,7 @@ try {
     check(rest.code === 0 && !(await listening(RT2)), "a full `down` ends the rest", rest.out);
   }
 
-  // ═══ H ═══ the UI's shutdown request, and a bridge's daemon/shutdown
+  // ═══ H ═══ the UI's shutdown request
   head("H  the shutdown requests are local");
   {
     const HTTP = await freePort();
@@ -411,18 +412,6 @@ try {
     check((await rawPost(HTTP, "/api/shutdown", { "x-c64re-shutdown": "1", "content-length": "0" })) === 200, "a local POST with the header is accepted");
     check(await until(() => !alive(srv.pid), 5000), "…and the server ends, its record with it", `${w.ledgerRecords().length} records`);
     check(w.ledgerRecords().length === 0, "the record of a server that ended itself is gone");
-
-    const sim = await startFakeUltimate({ capabilities: "object" });
-    const BP = await freePort();
-    const bridge = track(spawn(process.execPath, [join(ROOT, "dist/cli.js"), "c64u-bridge", "--device", `127.0.0.1:${sim.restPort}`, "--port", String(BP), "--project", PROJ], { env: { ...w.env, C64RE_STARTED_BY: "cli" }, stdio: ["ignore", "pipe", "pipe"] }));
-    check(await until(() => listening(BP), 20000), "a bridge on a free port (by hand: no idle exit)");
-    await until(() => w.ledgerRecords().some((r) => r.kind === "bridge"), 10000);
-    const { wsShutdown } = await dist("runtime/process-end.js");
-    const a = await wsShutdown(BP);
-    check(a.accepted && a.persisted && a.persisted.cartridge === null && a.persisted.disks.length === 0 && a.trace === null, "the bridge answers daemon/shutdown in the runtime's shape", JSON.stringify(a));
-    check(await until(() => !alive(bridge.pid), 8000) && !(await listening(BP)), "…and the bridge process ends");
-    check(await until(() => w.ledgerRecords().length === 0, 3000), "…and its record is gone");
-    await sim.close();
   }
 
   // ═══ I ═══ no console window, and what Windows prints

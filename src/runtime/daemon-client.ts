@@ -250,7 +250,7 @@ export async function startRuntimeDaemon(
  * tools reach is decided in `backend.ts`, by an explicit choice and never by fallback.
  */
 /**
- * What differs between "the emulator daemon" and "the C64U bridge" for this client, and nothing
+ * What differs between "the emulator daemon" and another runtime endpoint for this client, and nothing
  * else: where it connects, how it is brought up, and what a lost machine is called. Both speak the
  * same daemon wire protocol, so the connect / handshake / call code is one. The default policy IS
  * the emulator's, unchanged.
@@ -264,7 +264,7 @@ export interface DaemonPolicy {
    * client had a machine before). May throw: its message is the call's error.
    */
   start(projectDir: string | undefined): Promise<boolean> | boolean;
-  /** Kill a wedged listener on this endpoint (the emulator daemon's self-heal); the bridge is not killed. */
+  /** Kill a wedged listener on this endpoint (the emulator daemon's self-heal). */
   readonly killStalled: boolean;
   /** The text a failed connect carries. */
   unreachable(endpoint: string, spawned: boolean): string;

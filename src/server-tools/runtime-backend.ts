@@ -1,4 +1,4 @@
-// Spec 889 §4 / 923 — `runtime_backend`: see and choose which runtime the runtime_* tools reach.
+// Spec 923 — `runtime_backend`: see and choose which runtime the runtime_* tools reach.
 //
 // The emulator is the default and stays so. A C64 Ultimate is named by its address, never scanned
 // for, and becomes active only by `select` (or `C64RE_RUNTIME_BACKEND`): the process that selects it
@@ -39,8 +39,14 @@ export function registerRuntimeBackendTool(server: McpServer, context: ServerToo
       if (a.action === "list") {
         const rows = await be.listDevices({ hosts: (a.hosts ?? []).map(parseHost).map((h) => ({ ...h, token: a.token })) });
         const id = await be.activeIdentity();
+        const sel = be.currentSelection();
+        const holderLine = sel.kind !== "c64u" ? undefined
+          : sel.holder === "this" ? `Selection: C64 Ultimate ${sel.host}${sel.rpcPort !== 4312 ? `:${sel.rpcPort}` : ""} — held by this process`
+          : sel.holder === "other" && sel.heldBy ? `Selection: ${be.heldText(sel.heldBy)}`
+          : `Selection: C64 Ultimate ${sel.host}${sel.rpcPort !== 4312 ? `:${sel.rpcPort}` : ""} — selected, not held (only a select takes it)`;
         return text([
           `Runtimes (active: ${id.label}):`,
+          ...(holderLine ? [`  ${holderLine}`] : []),
           `  Emulator — ${id.kind === "emulator" ? "ACTIVE" : "available; runtime_backend action=select backend=emulator"}  (the default; sandboxes, reels and scenario runs always use it)`,
           ...(rows.length ? rows.map(rowLine) : ["  (no C64 Ultimate named: pass hosts to probe boards by address)"]),
         ].join("\n"));

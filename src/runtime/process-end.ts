@@ -2,7 +2,7 @@
 //
 // POSIX ends a process with a signal. Windows has none that a program can handle, so there the
 // request goes through the process's own channel first: `daemon/shutdown` to a daemon, a sandbox
-// or a C64U bridge (the TRX64 wire), a local-only shutdown request to the workspace's HTTP server
+// daemon; a local-only shutdown request to the workspace's HTTP server
 // and to the UI dev server. Only after the grace does the platform layer stop what is left.
 
 import { request } from "node:http";
@@ -25,7 +25,7 @@ export interface WsShutdownAnswer {
   error?: string;
 }
 
-/** One JSON-RPC request on a short connection to a daemon or bridge; resolves with its answer or the reason there is none. */
+/** One JSON-RPC request on a short connection to a daemon; resolves with its answer or the reason there is none. */
 export function wsShutdown(port: number, method = "daemon/shutdown", timeoutMs = 4000): Promise<WsShutdownAnswer> {
   return new Promise((resolve) => {
     let done = false;
@@ -66,11 +66,6 @@ export async function askToEnd(rec: ProcessRecord): Promise<AskResult> {
   if (!rec.port) return { accepted: false, note: "no port recorded to ask on" };
   if (rec.kind === "ui" || rec.kind === "ui-server") return { accepted: await httpShutdown(rec.port, UI_SHUTDOWN_PATH) };
   if (rec.kind === "ui-dev") return { accepted: await httpShutdown(rec.port, DEV_SHUTDOWN_PATH) };
-  let a = await wsShutdown(rec.port);
-  // A bridge from before daemon/shutdown knows only its own name for it.
-  if (!a.accepted && rec.kind === "bridge") {
-    const b = await wsShutdown(rec.port, "bridge/shutdown", 15_000);
-    if (b.accepted) a = b;
-  }
+  const a = await wsShutdown(rec.port);
   return { accepted: a.accepted, answer: a, note: a.unsupported ? "this runtime has no daemon/shutdown (it predates TRX64 902)" : undefined };
 }

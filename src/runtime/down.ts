@@ -1,7 +1,7 @@
 // Spec 902 D2 / D4 — `c64re down`, `c64re up`, `c64re status`: one library, the CLI and the MCP tool call it.
 //
-// down:   hold first, then end everything in the ledger (UI, bridges, sandboxes, daemon — in that
-//         order), then remove the selection and the bridge registry, then check. A process is only
+// down:   hold first, then end everything in the ledger (UI, sandboxes, daemon — in that
+//         order), then remove the selection and the C64 Ultimate holder file, then check. A process is only
 //         ended when its pid, start time and command line still match its record. A process on a
 //         known port that nobody from C64RE started is named and left alone. Anything left means a
 //         non-zero exit.
@@ -15,14 +15,12 @@ import {
   checkLedger, unregisterProcess, type LedgerEntry, type ProcessKind, type ProcessRecord,
 } from "./process-ledger.js";
 import { platformProc, type EndHow, type PlatformProc } from "./platform-proc.js";
-import {
-  bridgeRegistryDir, readBridgeEntry, readJson, readSelection, removeFile, selectionFile, stateDir, type BridgeRegistryEntry,
-} from "./c64u-bridge/state.js";
-import { holderFile } from "./state-dir.js";
+import { readSelection, selectionFile } from "./selection.js";
+import { holderFile, removeFile, stateDir } from "./state-dir.js";
 
 /** What `--keep` names. "ui" covers the launcher, the workspace server and the dev server. */
-export type KeepGroup = "ui" | "bridge" | "sandbox" | "daemon";
-export const KEEP_GROUPS: readonly KeepGroup[] = ["ui", "bridge", "sandbox", "daemon"];
+export type KeepGroup = "ui" | "sandbox" | "daemon";
+export const KEEP_GROUPS: readonly KeepGroup[] = ["ui", "sandbox", "daemon"];
 
 const groupOf = (k: ProcessKind): KeepGroup => (k === "ui" || k === "ui-server" || k === "ui-dev" ? "ui" : k);
 const UI_ORDER: ProcessKind[] = ["ui", "ui-server", "ui-dev"];
@@ -56,7 +54,6 @@ export interface DownReport {
   selectionRemoved: boolean;
   /** The C64 Ultimate holder file was removed: the holding process closes its connection to the board within a second. */
   holderRemoved: boolean;
-  registryRemoved: string[];
   /** Everything that is still there (a ledger process alive, a listener on a known port). */
   left: string[];
   exitCode: 0 | 1;
@@ -106,6 +103,12 @@ export async function runDown(o: DownOptions): Promise<DownReport> {
   const rest: LedgerEntry[] = [];
   for (const e of entries) {
     const r = e.record;
+    if ((r.kind as string) === "bridge") {
+      // A record of the C64U bridge of an earlier version: C64RE runs none any more, so it is not signalled; the record goes.
+      unregisterProcess(r.pid);
+      lines.push({ action: "dropped", kind: r.kind, pid: r.pid, port: r.port, project: r.project, startedBy: r.startedBy, detail: `C64U bridge pid ${r.pid} (an earlier version's; C64RE no longer runs one) — record dropped, the process is not signalled` });
+      continue;
+    }
     if (e.state !== "ours") {
       unregisterProcess(r.pid);
       lines.push({
@@ -152,31 +155,18 @@ export async function runDown(o: DownOptions): Promise<DownReport> {
     });
   };
 
-  // UI first (the launcher before the processes it started), then bridges, sandboxes, the daemon.
+  // UI first (the launcher before the processes it started), then sandboxes, the daemon.
   for (const k of UI_ORDER) for (const e of rest.filter((x) => x.record.kind === k)) await endOne(e);
-  for (const g of ["bridge", "sandbox", "daemon"] as const) {
+  for (const g of ["sandbox", "daemon"] as const) {
     await Promise.all(rest.filter((x) => groupOf(x.record.kind) === g).map(endOne));
-    if (g === "bridge" && !o.project && !keep.has("bridge")) await endRegistryBridges(lines, left, ended, proc);
   }
 
-  // 3  the selection (it names a bridge that is gone now), the bridge registry, the stale records
+  // 3  the selection and the holder file (the process that holds a C64 Ultimate lets go within a second of seeing both gone)
   let selectionRemoved = false;
   let holderRemoved = false;
-  const registryRemoved: string[] = [];
-  if (!o.project && !keep.has("bridge")) {
+  if (!o.project) {
     if (existsSync(selectionFile())) { removeFile(selectionFile()); selectionRemoved = true; }
-    // The holder of a C64 Ultimate lets go within a second of seeing its selection and holder file gone (Spec 923 D3).
     if (existsSync(holderFile())) { removeFile(holderFile()); holderRemoved = true; }
-    try {
-      for (const n of readdirSync(bridgeRegistryDir())) {
-        if (!n.endsWith(".json") && !n.endsWith(".lock")) continue;
-        const f = join(bridgeRegistryDir(), n);
-        const entry = n.endsWith(".json") ? readJson<BridgeRegistryEntry>(f) : undefined;
-        if (entry && proc.alive(entry.pid) && !ended.has(entry.pid)) continue; // a bridge still running is not ours to unregister
-        removeFile(f);
-        registryRemoved.push(n);
-      }
-    } catch { /* no registry */ }
   }
 
   // 4  the check: nothing of C64RE alive, nothing listening on a known port
@@ -201,32 +191,11 @@ export async function runDown(o: DownOptions): Promise<DownReport> {
   }
 
   const report: DownReport = {
-    lines, hold, selectionRemoved, holderRemoved, registryRemoved, left,
+    lines, hold, selectionRemoved, holderRemoved, left,
     exitCode: left.length ? 1 : 0, text: "",
   };
   report.text = renderDown(report, o);
   return report;
-}
-
-/** A bridge from before the ledger is in the registry only: ask it by its own name, never signal a pid nobody recorded. */
-async function endRegistryBridges(lines: DownLine[], left: string[], ended: Set<number>, proc: PlatformProc): Promise<void> {
-  let names: string[] = [];
-  try { names = readdirSync(bridgeRegistryDir()).filter((n) => n.endsWith(".json")); } catch { return; }
-  for (const n of names) {
-    const e = readJson<BridgeRegistryEntry>(join(bridgeRegistryDir(), n));
-    if (!e || ended.has(e.pid) || !proc.alive(e.pid)) continue;
-    const a = await wsShutdown(e.port, "daemon/shutdown");
-    const b = a.accepted ? a : await wsShutdown(e.port, "bridge/shutdown", 15_000);
-    const t0 = Date.now();
-    while (proc.alive(e.pid) && Date.now() - t0 < 6000) await new Promise((r) => setTimeout(r, 100));
-    const gone = !proc.alive(e.pid);
-    if (gone) ended.add(e.pid);
-    else left.push(`C64U bridge pid ${e.pid} :${e.port} (registry only) did not end`);
-    lines.push({
-      action: gone ? "ended" : "left", kind: "bridge", pid: e.pid, port: e.port,
-      detail: `bridge pid ${e.pid} :${e.port} for ${e.host} (registry entry, not in the ledger) — ${b.accepted ? "asked to end" : "asked, no answer"}${gone ? ", gone" : ", STILL RUNNING (its identity was never recorded, so it is not signalled)"}`,
-    });
-  }
 }
 
 function renderDown(r: DownReport, o: DownOptions): string {
@@ -236,7 +205,6 @@ function renderDown(r: DownReport, o: DownOptions): string {
   for (const l of r.lines) out.push(`  ${tag[l.action]} ${l.detail}`);
   if (r.selectionRemoved) out.push("  removed runtime-selection.json");
   if (r.holderRemoved) out.push("  removed c64u-holder.json (the process that holds the C64 Ultimate lets go of it within a second)");
-  if (r.registryRemoved.length) out.push(`  removed bridge registry entries: ${r.registryRemoved.join(", ")}`);
   out.push(r.hold ? "  hold written: nothing starts by itself until `c64re up` (or `c64re ui`, runtime_session_start, selecting a C64U)" : "  no hold written (a partial down)");
   out.push(r.left.length ? `  LEFT: ${r.left.length} thing(s) still there — exit 1` : "  nothing of C64RE is running — exit 0");
   return out.join("\n");
@@ -266,7 +234,7 @@ function uptimeOf(iso: string): string {
 }
 
 async function idleOf(r: ProcessRecord): Promise<string | undefined> {
-  if (!r.port || (r.kind !== "daemon" && r.kind !== "bridge")) return undefined;
+  if (!r.port || r.kind !== "daemon") return undefined;
   return new Promise((resolveP) => {
     const ws = new WebSocket(`ws://127.0.0.1:${r.port}/?av=0`, { handshakeTimeout: 1500 });
     const done = (v: string | undefined) => { clearTimeout(t); try { ws.terminate(); } catch { /* */ } resolveP(v); };

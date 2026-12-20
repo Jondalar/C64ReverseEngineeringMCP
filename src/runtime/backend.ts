@@ -12,7 +12,7 @@
 // parse is an error on every call until someone chooses — it never quietly becomes the emulator.
 //
 // ONE selection per machine, shared by every C64RE process (MCP servers, the workbench): a file under the
-// state directory (c64u-bridge/state.ts). A switch made by any of them is followed by the others on their
+// state directory (selection.ts). A switch made by any of them is followed by the others on their
 // next call and announced to them.
 //
 // One-shot sandboxes, reels and scenario runs are NOT reached through here: they start their own
@@ -30,7 +30,7 @@ import { EXPECTED_RUNTIME_PROTOCOL, parseRuntimeProtocol } from "./setup-recipe.
 import { noteFreshRuntime } from "./idle-exit.js";
 import { clearHold } from "./hold.js";
 import { pidAlive, readHolder, removeHolder, writeHolder, type HolderRecord } from "./state-dir.js";
-import { readSelection, writeSelection, type SelectionRecord } from "./c64u-bridge/state.js";
+import { readSelection, writeSelection, type SelectionRecord } from "./selection.js";
 
 export type { BackendIdentity } from "./runtime-methods.js";
 

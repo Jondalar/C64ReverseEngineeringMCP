@@ -1,5 +1,5 @@
 // The machine-wide state directory (`C64RE_STATE_DIR`, else `~/.c64re`) and the small file helpers
-// everything under it uses: the runtime selection (c64u-bridge/state.ts), the C64 Ultimate holder file
+// everything under it uses: the runtime selection (selection.ts), the C64 Ultimate holder file
 // (Spec 923), the process ledger and the hold (Spec 902).
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

@@ -1,7 +1,7 @@
 // Spec 902 D1 — one ledger of everything C64RE starts.
 //
 // Every process C64RE starts adds <state dir>/processes/<pid>.json when it starts and removes it
-// when it ends: the runtime daemon, a sandbox daemon, a C64U bridge, each process of the workspace
+// when it ends: the runtime daemon, a sandbox daemon, each process of the workspace
 // UI, a server a smoke started. The record holds the pid, the OS's start time and the command line
 // exactly as the OS reports it — so a pid the OS has handed to something else is never taken for
 // the process that was recorded. A record whose pid is gone, or whose pid now belongs to a
@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { platformProc, type PlatformProc } from "./platform-proc.js";
 import { readJson, removeFile, stateDir, writeJsonAtomic } from "./state-dir.js";
 
-export type ProcessKind = "daemon" | "sandbox" | "bridge" | "ui" | "ui-server" | "ui-dev";
+export type ProcessKind = "daemon" | "sandbox" | "ui" | "ui-server" | "ui-dev";
 export type StartedBy = "mcp" | "ui" | "cli" | "smoke" | "sandbox";
 
 export interface ProcessRecord {
@@ -28,8 +28,6 @@ export interface ProcessRecord {
   startedBy: StartedBy;
   /** ISO time the record was written. */
   startedAt: string;
-  /** A C64U bridge: the device it serves. */
-  device?: string;
   /** A sandbox: the pid of the MCP process that owns it (Spec 906 D4) — the one that may end it or call it. */
   owner?: number;
   /** Set when startedBy is "smoke": the gate step (or npm script) that was running. */
@@ -59,7 +57,6 @@ export interface RegisterInput {
   port?: number;
   project?: string;
   startedBy: StartedBy;
-  device?: string;
   owner?: number;
 }
 
@@ -75,7 +72,7 @@ export async function registerProcess(input: RegisterInput, proc: PlatformProc =
   const rec: ProcessRecord = {
     v: 1, pid: input.pid, start: info.start, command: info.command,
     kind: input.kind, port: input.port, project: input.project, startedBy,
-    startedAt: new Date().toISOString(), device: input.device, owner: input.owner,
+    startedAt: new Date().toISOString(), owner: input.owner,
     smoke: startedBy === "smoke" ? smokeName(env) : undefined,
   };
   writeJsonAtomic(recordFile(input.pid), JSON.parse(JSON.stringify(rec)));

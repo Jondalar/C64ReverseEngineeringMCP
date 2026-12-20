@@ -20,8 +20,10 @@ import { StreamsFrameSource } from "./streams-frame-source.js";
 import { C64UStreams, localAddressTowards, type StreamCaller } from "../c64u-streams/index.js";
 import { UploadRefusal, limitsOf, mediumType, prgLoadAddress, uploadBytes, withLoadAddress, type MediumType } from "./upload.js";
 import { RpcError, RpcLink, RpcLinkError, clientName } from "./rpc-link.js";
-import { DISK_KINDS } from "./rest-map.js";
 import { APP_NOTIFICATIONS, API_CALL_VERBS, capabilityGaps, parseCapabilities, refusalText, routeOf } from "./routing.js";
+
+/** Disk image kinds the device mounts. */
+const DISK_KINDS: readonly string[] = ["d64", "g64", "d71", "g71", "d81"];
 
 /** The runtime port of trx64u. */
 export const DEFAULT_RPC_PORT = 4312;
