@@ -68,7 +68,7 @@ export interface C64UOptions {
   host: string;
   /** The device's runtime port (default 4312). */
   rpcPort?: number;
-  /** The device's token; kept in memory for as long as this backend holds the board, never written. */
+  /** The device's token, put in the connection URL; never logged. Keeping it is the token store's business (state-dir.ts). */
   token?: string;
   /** The `client=` name the device knows this holder by. Default `c64re-mcp-<pid>@<hostname>`. */
   client?: string;

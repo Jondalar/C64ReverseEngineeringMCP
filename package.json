@@ -211,6 +211,7 @@
     "e2e:863-model": "node scripts/ensure-built.mjs mcp && node scripts/e2e-863-model.mjs",
     "e2e:923-pass": "node scripts/ensure-built.mjs mcp && node scripts/e2e-923-pass-recording.mjs",
     "smoke:923": "node scripts/ensure-built.mjs mcp && node scripts/smoke-923-native.mjs",
+    "smoke:923-token": "node scripts/ensure-built.mjs mcp && node scripts/smoke-923-token.mjs",
     "smoke:923-media": "node scripts/ensure-built.mjs mcp && node scripts/smoke-923-media.mjs",
     "e2e:923-ue2emu": "node scripts/ensure-built.mjs mcp && node scripts/e2e-923-ue2emu.mjs",
     "e2e:902": "node scripts/ensure-built.mjs mcp && node scripts/e2e-902-down.mjs",

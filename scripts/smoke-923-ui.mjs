@@ -149,8 +149,10 @@ try {
   const refusedOrigin = await new Promise((res) => { const w = new WebSocket(wsUrl, { headers: { Origin: "http://evil.example" } }); w.once("open", () => { w.close(); res("open"); }); w.once("error", () => res("refused")); w.once("unexpected-response", () => res("refused")); });
   check(refusedOrigin === "refused", "a page of another origin is refused");
 
-  const files = readdirSync(STATE).map((f) => statSync(join(STATE, f)).isFile() ? readFileSync(join(STATE, f), "utf8") : "").join("\n");
-  check(!files.includes(TOKEN) && !allReplies.some((t) => t.includes(TOKEN)) && !workbenchLog.includes(TOKEN), "the token is in no state file, no reply and no log of the workbench");
+  const tf = join(STATE, "c64u-tokens.json");
+  check(existsSync(tf) && (statSync(tf).mode & 0o777) === 0o600 && JSON.parse(readFileSync(tf, "utf8"))["127.0.0.1"]?.token === TOKEN, "the token the workbench's select was given is kept for the host, mode 0600");
+  const files = readdirSync(STATE).filter((f) => f !== "c64u-tokens.json").map((f) => statSync(join(STATE, f)).isFile() ? readFileSync(join(STATE, f), "utf8") : "").join("\n");
+  check(!files.includes(TOKEN) && !allReplies.some((t) => t.includes(TOKEN)) && !workbenchLog.includes(TOKEN), "the token is in no state file but c64u-tokens.json, no reply and no log of the workbench");
   const v3 = await get("/api/runtime/backend");
   check(v3.json?.holder?.state === "this" && v3.json.runtimeWsUrl === wsUrl, "/api/runtime/backend: held by this workbench, the same URL");
 
@@ -168,7 +170,7 @@ try {
   head("d  the built UI");
   const assets = join(ROOT, "ui/dist/assets");
   const bundle = existsSync(assets) ? readdirSync(assets).filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(assets, f), "utf8")).join("\n") : "";
-  check(/stream host \(optional\)/.test(bundle) && /token \(this session only\)/.test(bundle) && /be923-holder/.test(bundle), "the bundle carries the host / port / token / stream-host form and the held-by line");
+  check(/stream host \(optional\)/.test(bundle) && /token \(optional\)/.test(bundle) && /be923-holder/.test(bundle), "the bundle carries the host / port / token / stream-host form and the held-by line");
   check(!/REST password|Start monitor/.test(bundle), "…and nothing of the REST password or the monitor start");
 } catch (e) {
   check(false, `unexpected: ${e instanceof Error ? e.stack : e}`);

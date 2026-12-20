@@ -183,9 +183,10 @@ says so. `C64RE_RUNTIME_IDLE_EXIT` sets the seconds (`0` = never), and the
 
 **A C64 Ultimate instead of the emulator.** The emulator is always the default. To drive a
 C64 Ultimate that runs the TRX64 core, choose it by its address: `runtime_backend`
-(list, probe, select) with `host` and `token` (the token of the device's UI service; it is
-kept in the selecting process's memory and never written), or `C64RE_RUNTIME_BACKEND=c64u:<host>`
-for a board without a token (`emulator` is the default and the other value). Nothing is
+(list, probe, select) with `host` (the token is optional: C64RE asks the device for it the
+first time and keeps it per board in its state directory, readable only by you; pass `token`
+only if the device already gave it out elsewhere — it is in `ui.token` in the core's folder on
+the device), or `C64RE_RUNTIME_BACKEND=c64u:<host>` (`emulator` is the default and the other value). Nothing is
 scanned for, nothing is chosen for you and nothing falls back to the emulator: a device that
 stops answering is an error naming it. Machines of your own
 (`runtime_sandbox_run`, `runtime_sandbox_start`, `runtime_scene_reel`, `c64re scenario run`) are always the emulator,

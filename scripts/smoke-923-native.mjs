@@ -40,6 +40,7 @@ const stateDirs = [];
 const freshState = () => { const d = testTmpDir("c64re-923-state-"); stateDirs.push(d); process.env.C64RE_STATE_DIR = d; return d; };
 process.env.C64RE_RUNTIME_ENDPOINT = `ws://127.0.0.1:${closedPort}`;
 process.env.C64RE_RUNTIME_AUTOSTART = "0";
+process.env.C64RE_C64U_UI_PORT = String(closedPort); // a refused grant is a closed port here, never this machine's port 80
 process.env.C64RE_C64U_VIDEO_PORT = "0";
 process.env.C64RE_C64U_AUDIO_PORT = "0";
 delete process.env.C64RE_RUNTIME_BACKEND;
@@ -137,7 +138,7 @@ head("S1  link: every refusal code is its own sentence");
   const lb = new C64UBackend({ host: "127.0.0.1", rpcPort: late.port, streams: false });
   await lb.connect({});
   const e12 = await rejects(lb.call("session/type", { text: "A" }));
-  check(e12 instanceof RpcError && e12.code === -32012 && /session\/type: the device needs the token for this method/.test(e12.message) && /select again with token=/.test(e12.message), "-32012 method needs the token: its own sentence", e12?.message);
+  check(e12 instanceof RpcError && e12.code === -32012 && /session\/type: the device needs the token for this method/.test(e12.message) && /select again/.test(e12.message) && !/UI service/.test(e12.message), "-32012 method needs the token: its own sentence", e12?.message);
   lb.close(); await late.close();
 
   const codes = await startFakeTrx64u({ rows: {
@@ -232,8 +233,8 @@ const asOther = async (port, mode = "full") => {
   const hold = JSON.parse(readFileSync(join(state, "c64u-holder.json"), "utf8"));
   check(hold.host === "127.0.0.1" && hold.rpcPort === fake.port && hold.pid === hp && /^c64re-mcp-\d+@/.test(hold.client) && !Number.isNaN(Date.parse(hold.since)), "c64u-holder.json is {host, rpcPort, pid, client, since}", JSON.stringify(hold));
   check(Object.keys(hold).sort().join() === "client,host,pid,rpcPort,since", "…and nothing else in it");
-  const files = readdirSync(state).map((f) => readFileSync(join(state, f), "utf8")).join("\n");
-  check(!files.includes(TOKEN), "the token is in no file of the state directory");
+  const files = readdirSync(state).filter((f) => f !== "c64u-tokens.json").map((f) => readFileSync(join(state, f), "utf8")).join("\n");
+  check(!files.includes(TOKEN), "the token is in no file of the state directory but c64u-tokens.json (the one kept per board)");
   check(fake.connections.length === 1 && fake.connections[0].token === TOKEN && fake.holder?.client.startsWith("c64re-mcp-"), "the fake saw ONE connection, with the token and the client name", `${fake.connections.length}`);
   check(fake.callsOf("stream/start").length === 2, "the holder started the picture and sound over the connection (stream/start ×2)", String(fake.callsOf("stream/start").length));
 
@@ -352,7 +353,7 @@ process.stdin.on("data", async (d) => { if (String(d).trim() === "call") { try {
   check(existsSync(join(state, "runtime-selection.json")), "…the selection stays: the board reads \"selected, not held\"");
   h.child.stdin.write("call\n");
   const c = await h.line(/^CALL /);
-  check(/the board now wants its token — select again with the token from the device's UI service/.test(c ?? ""), "a later call says why: the board now wants its token", c);
+  check(/the board now wants its token — select again/.test(c ?? ""), "a later call says why: the board now wants its token", c);
   await sleep(1500);
   check(fake.connections.length === total && fake.holder === null, "nothing reconnects on its own", `${total} → ${fake.connections.length}`);
   h.child.kill("SIGTERM"); await h.exited;

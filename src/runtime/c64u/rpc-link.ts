@@ -36,7 +36,7 @@ export function rpcUrl(host: string, port: number, token: string | undefined, cl
   return `ws://${host}:${port}/?${q.join("&")}`;
 }
 
-const TOKEN_SOURCE = "the token is the one of the device's UI service (its settings page); pass it as token= with runtime_backend select";
+const TOKEN_SOURCE = "the right token is in ui.token in the core's folder on the device (reach it by FTP), or delete that file and select again for a new one";
 
 /** One readable sentence for a device refusal. `method` is absent for a handshake refusal. -32601 and codes the contract does not name keep the device's own words. */
 export function describeRpcFailure(host: string, code: number, message: string, method?: string): string {
@@ -46,7 +46,7 @@ export function describeRpcFailure(host: string, code: number, message: string, 
     case -32001: return `${who} is held by another client — the device says: ${message}`;
     case -32010: return `${who} needs its token and none was given — ${TOKEN_SOURCE} (the device says: ${message})`;
     case -32011: return `${who} refused the token — ${TOKEN_SOURCE} (the device says: ${message})`;
-    case -32012: return `${m}the device needs the token for this method and this connection holds none it accepts — select again with token= (${message})`;
+    case -32012: return `${m}the device needs the token for this method and this connection holds none it accepts — select again (${message})`;
     case -32013: return `${m}the device refused it: ${message}`;
     case -32014: return `${m}the device has no memory for it: ${message}`;
     case -32015: return `${m}not possible right now on the device: ${message}`;
@@ -55,7 +55,7 @@ export function describeRpcFailure(host: string, code: number, message: string, 
 }
 
 export interface RpcLinkOptions {
-  /** The device's token; kept in this object's memory, put in the URL, never logged or written. */
+  /** The device's token; put in the URL, never logged. The one who keeps it is the token store (state-dir.ts), not this object. */
   token?: string;
   /** The `client=` name; default `c64re-mcp-<pid>@<hostname>`. */
   client?: string;
@@ -171,7 +171,7 @@ export class RpcLink {
     this.pending.clear();
     if (!this.closedLocally) {
       let reason: string;
-      if (this.refusal?.code === -32012) reason = `C64 Ultimate ${this.host}: the board now wants its token — select again with the token from the device's UI service`;
+      if (this.refusal?.code === -32012) reason = `C64 Ultimate ${this.host}: the board now wants its token — select again`;
       else reason = this.refusal?.message ?? `C64 Ultimate ${this.host}: the device closed the connection (${code}${reason_ ? `: ${reason_}` : ""})`;
       for (const h of this.dropHandlers) { try { h(reason, this.refusal?.code); } catch { /* a listener must not break the link */ } }
     }

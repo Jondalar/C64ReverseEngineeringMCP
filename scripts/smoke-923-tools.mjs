@@ -34,6 +34,7 @@ const stateDirs = [];
 const freshState = () => { const d = testTmpDir("c64re-923t-state-"); stateDirs.push(d); process.env.C64RE_STATE_DIR = d; return d; };
 process.env.C64RE_RUNTIME_ENDPOINT = `ws://127.0.0.1:${closedPort}`;
 process.env.C64RE_RUNTIME_AUTOSTART = "0";
+process.env.C64RE_C64U_UI_PORT = String(closedPort); // a refused grant is a closed port here, never this machine's port 80
 process.env.C64RE_C64U_VIDEO_PORT = "0";
 process.env.C64RE_C64U_AUDIO_PORT = "0";
 delete process.env.C64RE_RUNTIME_BACKEND;
@@ -129,7 +130,7 @@ head("L  the MCP tool over stdio");
 {
   const sim = await fake({ token: TOKEN, omit: ["session/key_down"] });
   const lState = freshState();
-  const mcp = startMcp({ root: ROOT, cwd: proj, env: { C64RE_PROJECT_DIR: proj, C64RE_RUNTIME_AUTOSTART: "0", C64RE_STATE_DIR: lState, C64RE_C64U_VIDEO_PORT: "0", C64RE_C64U_AUDIO_PORT: "0" } });
+  const mcp = startMcp({ root: ROOT, cwd: proj, env: { C64RE_PROJECT_DIR: proj, C64RE_RUNTIME_AUTOSTART: "0", C64RE_STATE_DIR: lState, C64RE_C64U_VIDEO_PORT: "0", C64RE_C64U_AUDIO_PORT: "0", C64RE_C64U_UI_PORT: String(closedPort) } });
   const { call, rpc } = mcp;
   try {
     const onboarded = await call("agent_onboard", { project_dir: proj });
@@ -142,15 +143,17 @@ head("L  the MCP tool over stdio");
     const hostArg = `127.0.0.1:${sim.port}`;
     const ls = await call("runtime_backend", { action: "list", hosts: [hostArg], token: TOKEN });
     check(/Emulator — ACTIVE/.test(ls) && /OFFERED \(selectable\)/.test(ls), "list: the emulator is ACTIVE; the named board is probed and offered", ls.replace(/\n/g, " | ").slice(0, 200));
+    check(JSON.parse(readFileSync(join(lState, "c64u-tokens.json"), "utf8"))["127.0.0.1"]?.token === TOKEN, "the token the device accepted is kept for the host");
+    rmSync(join(lState, "c64u-tokens.json"));
     const n0 = sim.connections.length;
     const probe = await call("runtime_backend", { action: "probe", host: hostArg });
-    check(/NEEDS ITS TOKEN|TOKEN/i.test(probe) && /UI service/.test(probe), "probe without a token: the board wants one, the sentence says where it comes from", probe.replace(/\n/g, " | ").slice(0, 200));
+    check(/NEEDS ITS TOKEN|TOKEN/i.test(probe) && /ui\.token/.test(probe), "probe without a token (none kept, the device's UI port closed): the board wants one, the sentence says where it comes from", probe.replace(/\n/g, " | ").slice(0, 200));
     check(sim.holder === null && sim.connections.length === n0 + 1, "…a probe gives the slot back (connect, ping, close)");
     const sel0 = await call("runtime_backend", { action: "select", backend: "c64u", host: hostArg });
     check(/needs its token/.test(sel0) && sim.holder === null, "select without the token: refused with the way out, nothing held", sel0.slice(0, 160));
     const sel = await call("runtime_backend", { action: "select", backend: "c64u", host: hostArg, token: TOKEN });
     check(/^Selected: C64 Ultimate 127\.0\.0\.1/.test(sel) && /held by this process/.test(sel) && sim.holder?.client.startsWith("c64re-mcp-"), "select: names the board, says this process holds it", sel.split("\n")[0]);
-    check(!sel.includes(TOKEN) && !readdirSync(lState).some((f) => readFileSync(join(lState, f), "utf8").includes(TOKEN)), "the token is in no answer and no state file");
+    check(!sel.includes(TOKEN) && !readdirSync(lState).filter((f) => f !== "c64u-tokens.json").some((f) => readFileSync(join(lState, f), "utf8").includes(TOKEN)), "the token is in no answer and no state file");
     const lst2 = await call("runtime_backend", { action: "list", hosts: [hostArg] });
     check(/held by this process/.test(lst2) && /heldHere|held by this process; answered on its held connection/.test(lst2) && sim.connections.length === n0 + 3, "list: the selection says held by this process; the held board is pinged on its held connection, never connected twice", lst2.replace(/\n/g, " | ").slice(0, 240));
     const status = await call("runtime_session_status", { session_id: "shared" });

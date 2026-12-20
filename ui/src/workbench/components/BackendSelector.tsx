@@ -5,7 +5,7 @@
 // who ("held by <client> since <time>"), and "Take" is offered only when nobody holds the selected board. Nothing
 // connects to a board until the human presses Check or Select here. Switching asks first, in the shape of the
 // project switch (ProjectMismatch): the machine changes, so what is on screen becomes another machine's. The
-// token is held in this component's state until the select returns and is never put in browser storage.
+// token (optional: the server asks the device for it and keeps it) is held in this component's state until the call returns and is never put in browser storage.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type BackendView, type DeviceRowView } from "../rest-client";
@@ -168,7 +168,7 @@ export function BackendSelector({ onChanged }: { onChanged?: () => void }) {
             <form className="backend-pw" onSubmit={(e) => { e.preventDefault(); void doSelect({ backend: "c64u", host: host.trim(), rpcPort: rpcPort(), label: `C64 Ultimate ${host.trim()}` }, false); }}>
               <input placeholder="host or address" value={host} onChange={(e) => setHost(e.target.value)} aria-label="host" />
               <input placeholder="port" value={port} onChange={(e) => setPort(e.target.value)} style={{ width: 64 }} aria-label="port" />
-              <input type="password" autoComplete="off" placeholder="token (this session only)" value={token} onChange={(e) => setToken(e.target.value)} aria-label="token" />
+              <input type="password" autoComplete="off" placeholder="token (optional)" value={token} onChange={(e) => setToken(e.target.value)} aria-label="token" />
               <input placeholder="stream host (optional)" value={streamHost} onChange={(e) => setStreamHost(e.target.value)} aria-label="stream host" />
               <button type="button" disabled={!host.trim() || busy !== null} onClick={() => void check()}>{busy === "check" ? "Checking…" : "Check"}</button>
               {view?.holder?.canTake
@@ -176,7 +176,7 @@ export function BackendSelector({ onChanged }: { onChanged?: () => void }) {
                 : <button type="submit" disabled={!host.trim() || busy !== null || view?.holder?.state === "other"}>Select</button>}
             </form>
             {probe && <div className="backend-row-reason">{OUTCOME_LABEL[probe.outcome]} — {probe.reason}</div>}
-            <div className="backend-row-note">The token is the device's UI service's; it lives in this workbench's memory while it holds the board.</div>
+            <div className="backend-row-note">Optional: C64RE fetches the token from the device itself the first time and keeps it per board in its state directory, readable only by you.</div>
           </div>
           {err && <div className="backend-err">{err}</div>}
         </div>

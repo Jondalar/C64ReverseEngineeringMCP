@@ -1,7 +1,7 @@
 // The machine-wide runtime selection: which runtime this machine's C64RE processes (MCP servers, the
 // workbench) reach — the emulator, or `{backend:"c64u", host, rpcPort}`. Who holds the board is the
-// holder file (state-dir.ts). No secret ever goes in a file (the device's token lives in the holder's
-// memory only).
+// holder file (state-dir.ts). No secret goes in this file (the device's token has its own,
+// c64u-tokens.json in the same directory, readable by the user only).
 
 import { join } from "node:path";
 import { readJson, stateDir, writeJsonAtomic } from "./state-dir.js";

@@ -26,6 +26,8 @@
 
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
 import { WebSocketServer } from "ws";
 
 export const fail = (code, message) => Object.assign(new Error(message), { rpcCode: code });
@@ -169,6 +171,9 @@ function defaultRows(state) {
 /**
  * @param {object} [o]
  * @param {string}   [o.token]            configured → the gate is on: a connection needs `t=<token>`
+ * @param {boolean}  [o.grant]            also serve the UI service's `POST /v1/ui/grant` on its own port (`grantPort`): the first call creates the token
+ *                                        (when `o.token` is not set) and answers 200 {token}; every later one is refused with the device's sentence until
+ *                                        `deleteToken()`. The gate is on from the start: no token on the device → every connection is -32010 / -32011.
  * @param {string[]} [o.omit]             method names left out of the table (and so of `ping`)
  * @param {Record<string, any>} [o.rows]  extra / replacement table rows ({ run, gated })
  * @param {object}   [o.device]           ping.device
@@ -217,6 +222,24 @@ export async function startFakeTrx64u(o = {}) {
   let holder = null; // { ws, client }
   let nextPeer = 50000;
 
+  let token = o.token;
+  const gateOn = o.token !== undefined || o.grant === true;
+  const grantCalls = [];
+  let grantServer = null, grantPort = 0;
+  if (o.grant) {
+    grantServer = createServer((req, res) => {
+      const say = (code, body) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+      req.resume();
+      if (req.method !== "POST" || req.url !== "/v1/ui/grant") { grantCalls.push({ method: req.method, url: req.url, status: 404 }); return say(404, { error: "not found" }); }
+      if (token !== undefined) { grantCalls.push({ method: "POST", url: req.url, status: 403 }); return say(403, { error: "a token exists; delete the token file to hand out a new one" }); }
+      token = randomBytes(16).toString("hex");
+      grantCalls.push({ method: "POST", url: req.url, status: 200 });
+      say(200, { token });
+    });
+    await new Promise((r) => grantServer.listen(0, "127.0.0.1", r));
+    grantPort = grantServer.address().port;
+  }
+
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await new Promise((r) => wss.once("listening", r));
   const port = wss.address().port;
@@ -235,9 +258,9 @@ export async function startFakeTrx64u(o = {}) {
     const conn = { client, rawUrl: req.url, hasToken: !!t, token: t, outcome: "", peer };
     connections.push(conn);
 
-    if (o.token) {
+    if (gateOn) {
       if (!t) { conn.outcome = "-32010"; return refuse(ws, -32010, "token missing: connect with t=<token> (the UI service's token)", 1008); }
-      if (t !== o.token) { conn.outcome = "-32011"; return refuse(ws, -32011, "token refused: t= is not the UI service's token", 1008); }
+      if (t !== token) { conn.outcome = "-32011"; return refuse(ws, -32011, "token refused: t= is not the UI service's token", 1008); }
     }
     if (holder) {
       conn.outcome = "-32001";
@@ -276,7 +299,13 @@ export async function startFakeTrx64u(o = {}) {
   });
 
   return {
-    port, state, rows, connections, calls,
+    port, state, rows, connections, calls, grantPort, grantCalls,
+    /** the token the device holds now (the test's eyes only) */
+    get token() { return token; },
+    /** the device's token changes (a re-flash, a new core) */
+    rotateToken(t = randomBytes(16).toString("hex")) { token = t; return t; },
+    /** the person deletes ui.token on the device: the next grant hands out a new one */
+    deleteToken() { token = undefined; },
     /** the connections that were refused with this code, or all that held the board */
     count: (outcome) => connections.filter((c) => c.outcome === outcome).length,
     get holder() { return holder ? { client: holder.client, peer: holder.peer } : null; },
@@ -288,6 +317,7 @@ export async function startFakeTrx64u(o = {}) {
     async close() {
       state.stopAllStreams();
       try { udp.close(); } catch { /* closed */ }
+      if (grantServer) await new Promise((r) => grantServer.close(() => r()));
       for (const c of wss.clients) { try { c.terminate(); } catch { /* gone */ } }
       await new Promise((r) => wss.close(() => r()));
     },

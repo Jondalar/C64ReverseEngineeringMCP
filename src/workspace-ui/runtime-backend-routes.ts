@@ -11,8 +11,8 @@
 //
 // The selection is the MACHINE's (backend.ts: one file every C64RE process follows). A C64 Ultimate is HELD by
 // the process that selected it: this server holds it only when it ran the select, and answers "held by …"
-// otherwise, without opening a connection. The device's token comes in the select body, lives in the holder's
-// memory only — never in a file, never in a reply, never in a log.
+// otherwise, without opening a connection. The device's token is optional in the select body: C64RE asks the device for it itself the
+// first time and keeps it per board in the state directory (backend.ts) — never in a reply, never in a log.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {

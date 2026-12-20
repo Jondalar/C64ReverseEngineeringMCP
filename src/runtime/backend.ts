@@ -29,9 +29,10 @@ import { RpcLink, RpcLinkError, clientName } from "./c64u/rpc-link.js";
 import { EXPECTED_RUNTIME_PROTOCOL, parseRuntimeProtocol } from "./setup-recipe.js";
 import { noteFreshRuntime } from "./idle-exit.js";
 import { clearHold } from "./hold.js";
-import { pidAlive, readHolder, removeHolder, writeHolder, type HolderRecord } from "./state-dir.js";
+import { deleteStoredToken, pidAlive, readHolder, removeHolder, storeToken, storedToken, writeHolder, type HolderRecord } from "./state-dir.js";
 import { readSelection, selectionFile, writeSelection, type SelectionRecord } from "./selection.js";
 import { statSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 
 export type { BackendIdentity } from "./runtime-methods.js";
 
@@ -293,9 +294,86 @@ export const runtimeDaemon: RuntimeMethods = new Proxy({} as RuntimeMethods, {
   has(_t, prop) { return prop in (activeBackend() as object); },
 });
 
+// ---- the board's token (Spec 923 D3, "Koppeln und merken") ----------------------------------------------
+
+const UI_GRANT_TIMEOUT_MS = 5000;
+const UI_GRANT_BUSY_MS = 5000;
+
+const uiPortOf = (explicit?: number): number => {
+  const e = Number(process.env.C64RE_C64U_UI_PORT);
+  return explicit ?? (Number.isInteger(e) && e > 0 ? e : 80);
+};
+
+/** `POST /v1/ui/grant`: the device's first answer is the token, every later one a refusal with its reason. Never routed through a proxy; 503 (busy) is retried briefly. */
+async function grantToken(host: string, uiPort: number): Promise<{ token: string } | { refused: string }> {
+  const until = Date.now() + UI_GRANT_BUSY_MS;
+  for (;;) {
+    const r = await new Promise<{ status: number; body: string } | { error: string }>((resolve) => {
+      const req = httpRequest({ host, port: uiPort, path: "/v1/ui/grant", method: "POST", agent: false, timeout: UI_GRANT_TIMEOUT_MS, headers: { "Content-Length": "0" } }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => { if (body.length < 4096) body += c; });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        res.on("error", (e) => resolve({ error: e.message }));
+      });
+      req.on("timeout", () => { req.destroy(); resolve({ error: `no answer on port ${uiPort} within ${UI_GRANT_TIMEOUT_MS} ms` }); });
+      req.on("error", (e) => resolve({ error: e.message }));
+      req.end();
+    });
+    if ("error" in r) return { refused: `unreachable: ${r.error}` };
+    if (r.status === 503 && Date.now() < until) { await new Promise((x) => setTimeout(x, 250)); continue; }
+    if (r.status === 200) {
+      try {
+        const t = (JSON.parse(r.body) as { token?: unknown }).token;
+        if (typeof t === "string" && t) return { token: t };
+      } catch { /* answered 200 without a token */ }
+      return { refused: "HTTP 200 without a token" };
+    }
+    const why = r.body.trim().replace(/\s+/g, " ").slice(0, 200);
+    return { refused: `HTTP ${r.status}${why ? `: ${why}` : ""}` };
+  }
+}
+
+/**
+ * Run `attempt` with the token this board needs, the one flow every door shares (select, probe):
+ * the token to try is the one given, else the one kept for this host, else none. A given token the device
+ * accepts is kept; one it refuses throws and touches nothing kept. A kept token the device refuses is
+ * dropped, and the flow goes on as "none". With none and the device asking for one (-32010) C64RE asks the
+ * device's UI service itself, keeps the answer and tries again. Nothing here ever prints a token.
+ */
+async function withBoardToken<T>(host: string, explicit: string | undefined, uiPortOpt: number | undefined, attempt: (token: string | undefined) => Promise<T>): Promise<T> {
+  let token = explicit || storedToken(host);
+  let fromStore = !explicit && !!token;
+  let asked = false;
+  for (;;) {
+    try {
+      const v = await attempt(token);
+      if (explicit && token === explicit) storeToken(host, explicit);
+      return v;
+    } catch (e) {
+      const code = e instanceof RpcLinkError ? e.code : undefined;
+      if (code === -32011 && fromStore) { deleteStoredToken(host); token = undefined; fromStore = false; continue; }
+      if (code === -32010 && !token && !asked) {
+        asked = true;
+        const uiPort = uiPortOf(uiPortOpt);
+        const g = await grantToken(host, uiPort);
+        if ("token" in g) { storeToken(host, g.token); token = g.token; continue; }
+        throw new RpcLinkError(
+          `C64 Ultimate ${host} needs its token. C64RE asked the device for it (POST /v1/ui/grant) and the device answered ${JSON.stringify(g.refused)}. ` +
+          "The device hands the token out only once; it is in ui.token in the core's folder on the device (reach it by FTP) — pass it as token= " +
+          "(runtime_backend select, or the workbench's token field) and C64RE keeps it; or delete that file and select again for a new one.",
+          "refused", -32010);
+      }
+      throw e;
+    }
+  }
+}
+
 export interface SelectOptions {
-  /** The device's token (its UI service's); kept in this process's memory for as long as it holds the board, never written. */
+  /** The device's token, when the person has it: kept per board in the state directory once the device accepts it. Without one C64RE keeps the stored one, else asks the device itself. */
   token?: string;
+  /** Port of the device's UI service (default `C64RE_C64U_UI_PORT`, else 80) — where the token is asked for. */
+  uiPort?: number;
   rpcPort?: number;
   projectDir?: string;
   /** The address the board is told to send its picture and sound to (default: this host's address on the connection to the board). */
@@ -342,20 +420,20 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
   // the new one has connected: a board that cannot be selected leaves the old choice (and its streams) as it was.
   const switching = !!held;
   const client = clientName(roleOf());
-  let backend: C64UBackend;
-  let report: Awaited<ReturnType<C64UBackend["connect"]>>;
   // The device frees its one slot only once it has processed our close: a -32001 that names THIS process's own
   // client is our just-closed connection, and is retried for a short while. Any other holder is refused at once.
   const retryUntil = Date.now() + OWN_SLOT_RETRY_MS;
-  for (;;) {
-    backend = new C64UBackend({ host: spec.host, rpcPort, token: opts.token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
-    try { report = await backend.connect({ paused: opts.paused, deferStreams: switching }); break; }
-    catch (e) {
-      const ownSlot = e instanceof RpcLinkError && e.code === -32001 && ownClientNamed(e.message);
-      if (!ownSlot || Date.now() >= retryUntil) throw e;
-      await new Promise((r) => setTimeout(r, 150));
+  const { backend, report } = await withBoardToken(spec.host, opts.token, opts.uiPort, async (token) => {
+    for (;;) {
+      const b = new C64UBackend({ host: spec.host, rpcPort, token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
+      try { return { backend: b, report: await b.connect({ paused: opts.paused, deferStreams: switching }) }; }
+      catch (e) {
+        const ownSlot = e instanceof RpcLinkError && e.code === -32001 && ownClientNamed(e.message);
+        if (!ownSlot || Date.now() >= retryUntil) throw e;
+        await new Promise((r) => setTimeout(r, 150));
+      }
     }
-  }
+  });
   const notes = [...report.notes];
   if (switching) {
     await releaseHeldBoard();
@@ -401,6 +479,7 @@ export interface ProbeTarget {
   host: string;
   rpcPort?: number;
   token?: string;
+  uiPort?: number;
 }
 
 /** Read a ping into "offered / not offered, and why". */
@@ -441,22 +520,26 @@ export async function probeHost(t: ProbeTarget): Promise<DeviceRow> {
       catch (e) { return { ...base, outcome: "not-offered", reason: e instanceof Error ? e.message : String(e), selectable: false, heldHere: true, heldBy: h.record }; }
     }
   }
-  const link = new RpcLink(t.host, rpcPort, { token: t.token, client: clientName(roleOf()) });
   try {
-    await link.open(3000);
-    return rowFromPing(base, await link.call<Record<string, unknown>>("ping", {}, 4000));
+    return await withBoardToken(t.host, t.token, t.uiPort, async (token) => {
+      const link = new RpcLink(t.host, rpcPort, { token, client: clientName(roleOf()) });
+      try {
+        await link.open(3000);
+        return rowFromPing(base, await link.call<Record<string, unknown>>("ping", {}, 4000));
+      } finally { await link.closeAndWait(); } // a probe gives the one slot back before it returns
+    });
   } catch (e) {
     const code = e instanceof RpcLinkError ? e.code : undefined;
     const why = e instanceof Error ? e.message : String(e);
     if (code === -32001) return { ...base, outcome: "held", reason: why, selectable: false };
     if (code === -32010 || code === -32011) return { ...base, outcome: "token", reason: why, selectable: false };
     return { ...base, outcome: e instanceof RpcLinkError && e.kind === "refused" ? "not-offered" : "unreachable", reason: why, selectable: false };
-  } finally { await link.closeAndWait(); } // a probe gives the one slot back before it returns
+  }
 }
 
 export interface ListOptions {
   /** Boards to probe by address (named; nothing is scanned for). */
-  hosts?: readonly { host: string; rpcPort?: number; token?: string }[];
+  hosts?: readonly { host: string; rpcPort?: number; token?: string; uiPort?: number }[];
 }
 
 /** Every named board, probed, each with its reason. */
@@ -483,7 +566,7 @@ export async function runtimeHealth(): Promise<{ ok: true; build?: string } | { 
       return { ok: true, build: typeof ping.version === "string" ? ping.version : undefined };
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      return { ok: false, reason, recipe: "Take the board with runtime_backend action=select backend=c64u host=<host> token=<token>, or select the emulator (runtime_backend action=select backend=emulator). C64RE does not switch by itself." };
+      return { ok: false, reason, recipe: "Take the board with runtime_backend action=select backend=c64u host=<host> token=<token> (only when C64RE does not have it yet), or select the emulator (runtime_backend action=select backend=emulator). C64RE does not switch by itself." };
     }
   }
   return emulatorHealth();

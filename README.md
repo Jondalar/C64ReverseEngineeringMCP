@@ -179,10 +179,11 @@ traces; browser and MCP are both clients, so a reload never resets a session.
 
 **A C64 Ultimate instead of the emulator.** The top bar names the runtime the workbench
 drives: "TRX64 (emulator)" unless you chose otherwise. Open it, enter the device's address,
-its port (4312 unless you forwarded it) and its token, and press Select. The token is the one
-of the device's UI service (its settings page); it is kept in memory for as long as this
-process holds the board and is never written anywhere. Check asks the device what it is
-(ready, needs its token, held) without selecting it. Nothing is scanned for and nothing
+its port (4312 unless you forwarded it) and press Select. The token field is optional:
+C64RE asks the device for its token the first time (the device hands it out only once) and
+keeps it per board in its state directory, readable only by you; if the device already gave
+it out elsewhere, paste it here once (it is in `ui.token` in the core's folder on the device).
+Check asks the device what it is (ready, needs its token, held) without selecting it. Nothing is scanned for and nothing
 connects to a board until you press one of the two.
 
 A board has one holder: the process that selected it. The device serves one connection, so

@@ -6,16 +6,18 @@
 // ports of 127.0.0.1, in a temp directory, and is ended on exit (and by its own --max-seconds, and when this script dies).
 // Nothing touches port 4312 of this machine, the LAN, the shared session or a real board.
 //
-//   (a) no token → C64RE says "token missing" (-32010) and holds nothing; a wrong token → -32011
+//   (a) no token, none stored → C64RE asks the device itself (POST /v1/ui/grant), is refused (the launcher took the one grant), says
+//       -32010 with the ui.token sentence and holds nothing; a wrong token → -32011, nothing stored
 //   (b) select with the token → ping trx64-runtime/2, backend c64u, `device` and `limits` shown
 //   (c) a second C64RE process → "held by" from the holder file, without connecting; a raw second WebSocket (this harness,
 //       not C64RE) → -32001 naming the holder's client name
+//   (e) after a release, select with NO token: the stored token is used, and the time release → re-select is measured
 //   (d) a method the device lists works (session/state, monitor/exec); an input method it does not list is refused by name
 //   media / streams: run when the device lists upload/begin + the media methods / stream/start; else
 //       "SKIPPED (device does not list X yet)"
 //
-// The harness may use HTTP for one thing: POST /v1/ui/grant, which plays the person handing the token over (inside the launcher).
-// C64RE itself speaks only the runtime socket. The token is never printed or written by this script.
+// The launcher takes the device's one grant (the person at the board's UI service); C64RE's own grant is then refused, which is what (a) shows.
+// The token file C64RE keeps lives in this run's temp state directory. The token is never printed or written by this script.
 //
 // Inputs (SKIPPED loudly, exit 0, when one is missing; override by env):
 //   C64RE_E2E_UE2EMU     ~/Development/u64-emulator/target/release/ue2emu
@@ -25,7 +27,7 @@
 //
 // Exit 0 = pass or skipped, 1 = fail.   npm run e2e:923-ue2emu
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -104,6 +106,7 @@ if (ready.event !== "ready") {
 }
 const MON = ready.mon;
 const TOKEN = ready.token || undefined; // never printed
+process.env.C64RE_C64U_UI_PORT = String(ready.rest);
 check(true, `trx64u is up under ue2emu: runtime socket on 127.0.0.1:${MON}, ${TOKEN ? "its UI service asked for a token and the harness handed one over" : "the service asked for no token"}`);
 
 const be = await dist("runtime/backend.js");
@@ -112,6 +115,7 @@ const { BackendRefusal } = await dist("runtime/c64u/c64u-backend.js");
 const { recordEmulatorPass } = await dist("runtime/emulator-pass.js");
 const holderFile = join(state, "c64u-holder.json");
 const selectionFile = join(state, "runtime-selection.json");
+const tokensFile = join(state, "c64u-tokens.json");
 const spec = { kind: "c64u", host: "127.0.0.1", rpcPort: MON };
 
 try {
@@ -120,11 +124,12 @@ try {
   if (!TOKEN) skip("the device's service did not ask for a token: the gate is off, so -32010 / -32011 cannot be shown");
   else {
     const noTok = await rejects(be.selectBackend(spec, {}));
-    check(noTok instanceof RpcLinkError && noTok.code === -32010 && /needs its token and none was given/.test(noTok.message), "no token → C64RE says the token is missing (-32010), says where it comes from", noTok?.message?.slice(0, 160));
+    check(noTok instanceof RpcLinkError && noTok.code === -32010 && /POST \/v1\/ui\/grant/.test(noTok.message) && /ui\.token/.test(noTok.message), "no token, none stored → C64RE asked the device (its grant is refused), says -32010 and where the token is (ui.token in the core's folder)", noTok?.message?.slice(0, 260));
+    check(!existsSync(tokensFile), "…and stored nothing");
     check(!existsSync(holderFile) && !existsSync(selectionFile), "…and it holds nothing: no holder file, no selection");
     const bad = await rejects(be.selectBackend(spec, { token: "0".repeat(TOKEN.length) === TOKEN ? "1".repeat(TOKEN.length) : "0".repeat(TOKEN.length) }));
     check(bad instanceof RpcLinkError && bad.code === -32011 && /refused the token/.test(bad.message), "a wrong token → -32011, the token refused", bad?.message?.slice(0, 160));
-    check(!existsSync(holderFile) && !existsSync(selectionFile), "…and it holds nothing either");
+    check(!existsSync(holderFile) && !existsSync(selectionFile) && !existsSync(tokensFile), "…and it holds nothing and stored nothing either");
   }
 
   // ═══ (b) select ═════════════════════════════════════════════════════════════════════════════════════
@@ -139,6 +144,7 @@ try {
   check(/^c64re-mcp-\d+@/.test(d.client ?? ""), "the device knows C64RE by client=c64re-mcp-<pid>@<host>", d.client);
   check(existsSync(holderFile) && existsSync(selectionFile), "the holder file and the selection exist");
   const holder = JSON.parse(readFileSync(holderFile, "utf8"));
+  check(existsSync(tokensFile) && (statSync(tokensFile).mode & 0o777) === 0o600 && JSON.parse(readFileSync(tokensFile, "utf8"))["127.0.0.1"]?.token === TOKEN, "the accepted token is kept for this host, mode 0600");
   check(holder.pid === process.pid && holder.client === d.client && !JSON.stringify(holder).includes(TOKEN ?? "\u0000"), "the holder file names this process, and holds no secret");
   const rd = be.runtimeDaemon;
   console.log(`        capability gaps: ${(d.capabilityGaps ?? []).join(", ") || "none"}`);
@@ -265,13 +271,16 @@ try {
   await be.releaseHeldBoard();
   check(await until(() => !existsSync(holderFile), 4000), "releasing removes the holder file");
   // The device drops a closed connection when its own side sees the close: a select in that window is told -32001 naming this very client.
+  head("(e) select again with NO token: the stored one");
   const t0 = Date.now();
   let again, lastErr;
   while (!again && Date.now() - t0 < 15000) {
-    try { again = await be.selectBackend(spec, { token: TOKEN, projectDir: proj, streamHost: "10.0.2.2" }); }
+    try { again = await be.selectBackend(spec, { projectDir: proj, streamHost: "10.0.2.2" }); }
     catch (e) { lastErr = e; if (!(e instanceof RpcLinkError && e.code === -32001)) break; await sleep(250); }
   }
-  check(again?.identity.kind === "c64u", `…and the board takes a new select once the device has seen the close (${Date.now() - t0} ms after the release)`, again ? "" : lastErr?.message?.slice(0, 120));
+  const reselectMs = Date.now() - t0;
+  console.log(`        release → re-select with no token: ${reselectMs} ms`);
+  check(again?.identity.kind === "c64u" && existsSync(holderFile), `no token given, the stored one is used: the board is held again (${reselectMs} ms after the release)`, again ? "" : lastErr?.message?.slice(0, 120));
   await be.releaseHeldBoard();
 } catch (e) {
   failCount++;
