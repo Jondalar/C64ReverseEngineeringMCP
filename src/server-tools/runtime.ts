@@ -933,6 +933,9 @@ export function registerRuntimeTools(server: McpServer, context: ServerToolConte
       if (!path) throw new Error("runtime_folder_device: action attach needs `path`. Nothing was changed.");
       const params: Record<string, unknown> = { session_id, unit, path: resolveCallerMediaPath(path) };
       for (const [k, v] of Object.entries({ profile, read_only, boot, open_us, sector_us })) if (v !== undefined) params[k] = v;
+      // Ask for the folder devices before any drive is switched: a backend without folder
+      // devices (the C64 Ultimate refuses device/* by name) refuses here, with nothing changed.
+      await runtimeDaemon.call("device/folders", { session_id });
       const poweredHere = driveAt(await state(), unit)?.powered === true;
       let driveSwitched: unknown = null;
       if (power_off_drive && poweredHere) {
