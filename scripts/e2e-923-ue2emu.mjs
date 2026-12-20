@@ -185,6 +185,41 @@ try {
     check(e instanceof BackendRefusal && /does not serve input yet/.test(e.message), `${unlisted} (not listed by the device) → refused by name, nothing sent`, e?.message?.slice(0, 120));
   }
 
+  // ═══ input (before media: the media section leaves a program looping) ═════════════════════════════
+  head("input: typing, keys and joysticks (when the device lists them)");
+  const lists = (m) => (rd.capabilityMethods ?? new Set()).has(m);
+  if (!lists("session/type")) skip("device does not list session/type yet");
+  else {
+    const t = await rd.call("session/type", { text: "PRINT 6*7\r" });
+    check(t && t.queued !== undefined, "session/type answers {queued}", JSON.stringify(t).slice(0, 120));
+    let found = false, screen = [];
+    for (let i = 0; i < 25 && !found; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      screen = (await rd.call("session/read_memory", { addr: 0x0400, length: 1000, lens: "cpu" }))?.bytes ?? [];
+      for (let k = 0; k + 1 < screen.length; k++) if (screen[k] === 0x34 && screen[k + 1] === 0x32) { found = true; break; }
+    }
+    check(found, "PRINT 6*7 typed through C64RE: BASIC printed 42 (screen codes $34 $32 in screen RAM)");
+  }
+  if (!lists("session/joystick_set")) skip("device does not list session/joystick_set yet");
+  else {
+    // $DC00 also carries the keyboard scan's column output; poll, the joystick line is applied on the base's next tick.
+    const readDc00 = async () => (await rd.call("session/read_memory", { addr: 0xdc00, length: 1, lens: "cpu" }))?.bytes?.[0];
+    const seen = { held: [], free: [] };
+    const js = await rd.call("session/joystick_set", { port: 2, fire: true });
+    for (let i = 0; i < 15; i++) { await new Promise((r) => setTimeout(r, 100)); const v = await readDc00(); seen.held.push(v); if (v !== undefined && (v & 0x10) === 0) break; }
+    await rd.call("session/joystick_clear", { port: 2 });
+    for (let i = 0; i < 15; i++) { await new Promise((r) => setTimeout(r, 100)); const v = await readDc00(); seen.free.push(v); if (v !== undefined && (v & 0x10) !== 0) break; }
+    const hex = (a) => a.map((v) => `$${v?.toString(16)}`).join(",");
+    check(js?.ok === true && seen.held.some((v) => (v & 0x10) === 0) && (seen.free.at(-1) & 0x10) !== 0, "joystick port 2 fire: $DC00 bit 4 low while held, high after clear", `held ${hex(seen.held)} / cleared ${hex(seen.free)} / answer ${JSON.stringify(js)}`);
+  }
+  if (!lists("session/key_down")) skip("device does not list session/key_down yet");
+  else {
+    const d = await rd.call("session/key_down", { key: "SPACE" });
+    const u = await rd.call("session/key_up", { key: "SPACE" });
+    const r = await rd.call("session/release_keys", {});
+    check(Array.isArray(d?.pressed) && d.pressed.includes("SPACE") && Array.isArray(u?.pressed) && !u.pressed.includes("SPACE") && r?.ok === true, "key_down/key_up SPACE: pressed lists it, then not; release_keys ok", `${JSON.stringify(d?.pressed)} → ${JSON.stringify(u?.pressed)}`);
+  }
+
   // ═══ media ══════════════════════════════════════════════════════════════════════════════════════════
   head("media: upload + mount / run / load (when the device lists them)");
   const has = (...ms) => ms.every((m) => (rd.capabilityMethods ?? new Set()).has(m));
