@@ -30,7 +30,8 @@ import { EXPECTED_RUNTIME_PROTOCOL, parseRuntimeProtocol } from "./setup-recipe.
 import { noteFreshRuntime } from "./idle-exit.js";
 import { clearHold } from "./hold.js";
 import { pidAlive, readHolder, removeHolder, writeHolder, type HolderRecord } from "./state-dir.js";
-import { readSelection, writeSelection, type SelectionRecord } from "./selection.js";
+import { readSelection, selectionFile, writeSelection, type SelectionRecord } from "./selection.js";
+import { statSync } from "node:fs";
 
 export type { BackendIdentity } from "./runtime-methods.js";
 
@@ -49,16 +50,23 @@ export function parseBackendSpec(raw: string): BackendSpec {
 
 // ---- the selection this process follows -----------------------------------------------------------------
 
-const SELECTION_TTL_MS = 250;
 let envChecked = false;
 let envSpec: BackendSpec | undefined;
 let envError: Error | undefined;
-let recCache: { at: number; rec: SelectionRecord | undefined } | undefined;
+let recCache: { stamp: string; rec: SelectionRecord | undefined } | undefined;
 let lastKey: string | undefined;
 
+/** The selection file's identity: a new write is a new inode (atomic rename), a `down` removes it. */
+function selectionStamp(): string {
+  const st = statSync(selectionFile(), { throwIfNoEntry: false });
+  return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "none";
+}
+
+/** Re-read only when the file changed. A time-based cache answered a `down` or another process's select
+ *  with the old choice for its whole lifetime. */
 function readSelectionCached(): SelectionRecord | undefined {
-  const now = Date.now();
-  if (!recCache || now - recCache.at > SELECTION_TTL_MS) recCache = { at: now, rec: readSelection() };
+  const stamp = selectionStamp();
+  if (!recCache || recCache.stamp !== stamp) recCache = { stamp, rec: readSelection() };
   return recCache.rec;
 }
 const dropSelectionCache = () => { recCache = undefined; };
@@ -316,8 +324,8 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
     const had = await releaseHeldBoard();
     if (had.released) notes.push(`the connection to C64 Ultimate ${had.host} was closed (streams off, the device's one connection released)`);
     else if (other?.who === "other" && other.record) notes.push(`${other.record.client} (pid ${other.record.pid}) holds C64 Ultimate ${other.record.host}; it lets go of the board within a second of seeing this selection`);
-    const rec = writeSelection({ backend: "emulator", by: byWho() });
-    recCache = { at: Date.now(), rec };
+    writeSelection({ backend: "emulator", by: byWho() });
+    recCache = undefined;
     lastKey = "emulator";
     return { identity: await emulatorDaemon.describe(), notes };
   }
@@ -355,8 +363,8 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
   }
   const record: HolderRecord = { host: spec.host, rpcPort, pid: process.pid, client, since: new Date().toISOString() };
   writeHolder(record);
-  const rec = writeSelection({ backend: "c64u", by: byWho(), host: spec.host, rpcPort });
-  recCache = { at: Date.now(), rec };
+  writeSelection({ backend: "c64u", by: byWho(), host: spec.host, rpcPort });
+  recCache = undefined;
   held = { backend, host: spec.host, rpcPort, record, watch: watchSelection({ host: spec.host, rpcPort }) };
   // The device ended the connection (gate, keep-alive timeout, power off): the holder file goes, so the board reads
   // "selected, not held"; the reason stays on the backend and in lastLost. Nothing reconnects.
