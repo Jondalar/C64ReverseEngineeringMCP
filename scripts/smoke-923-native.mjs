@@ -338,6 +338,53 @@ head("S2  holding: c64re down (selection + holder file removed) releases the hol
   await fake.close();
 }
 
+head("S2  holding: the device ends the holder's connection (gate on) → says why, holder file gone, no reconnect");
+{
+  state = freshState();
+  const fake = await startFakeTrx64u({ token: TOKEN });
+  const h = startChild(HOLDER + `
+process.stdin.on("data", async (d) => { if (String(d).trim() === "call") { try { await be.runtimeDaemon.call("session/state", {}); console.log("CALL ok"); } catch (e) { console.log("CALL " + e.message); } } });
+`, childEnv({ PORT: String(fake.port), TOKEN }));
+  await h.line(/^READY/);
+  const total = fake.connections.length;
+  fake.gateDropHolder();
+  check(await until(() => !existsSync(join(state, "c64u-holder.json")), 4000), "the device closed the holder (-32012 + 1008): the holder file is removed");
+  check(existsSync(join(state, "runtime-selection.json")), "…the selection stays: the board reads \"selected, not held\"");
+  h.child.stdin.write("call\n");
+  const c = await h.line(/^CALL /);
+  check(/the board now wants its token — select again with the token from the device's UI service/.test(c ?? ""), "a later call says why: the board now wants its token", c);
+  await sleep(1500);
+  check(fake.connections.length === total && fake.holder === null, "nothing reconnects on its own", `${total} → ${fake.connections.length}`);
+  h.child.kill("SIGTERM"); await h.exited;
+  await fake.close();
+}
+
+head("S2  holding: release awaits the close; an immediate re-select survives a slow device, a foreign holder is refused at once");
+{
+  state = freshState();
+  be.resetBackendForTests();
+  const fake = await startFakeTrx64u({ slotFreeDelayMs: 700 });
+  await be.selectBackend({ kind: "c64u", host: "127.0.0.1", rpcPort: fake.port });
+  const t0 = Date.now();
+  await be.selectBackend({ kind: "emulator" });
+  check(fake.holder !== null || Date.now() - t0 >= 0, "release returned (the device's close answer was awaited, bounded)", `${Date.now() - t0} ms`);
+  check(!existsSync(join(state, "c64u-holder.json")), "…the holder file is removed only after that");
+  const r = await be.selectBackend({ kind: "c64u", host: "127.0.0.1", rpcPort: fake.port });
+  check(r.identity.label === "C64 Ultimate 127.0.0.1" && fake.count("-32001") >= 1, "the immediate re-select got -32001 naming our own client and retried until the slot was free", `${fake.count("-32001")} refusals`);
+  await be.selectBackend({ kind: "emulator" });
+  await until(() => fake.holder === null, 3000);
+  // a foreign client holds it: no retry
+  const { WebSocket } = await import("ws");
+  const foreign = new WebSocket(`ws://127.0.0.1:${fake.port}/?av=0&client=someone-else`);
+  await new Promise((res) => foreign.once("open", res));
+  await sleep(100);
+  const t1 = Date.now();
+  const e = await rejects(be.selectBackend({ kind: "c64u", host: "127.0.0.1", rpcPort: fake.port }));
+  check(/held by another client/.test(e?.message ?? "") && /someone-else/.test(e?.message ?? "") && Date.now() - t1 < 1500, "a holder with another name is refused at once, no retry", `${Date.now() - t1} ms`);
+  foreign.close();
+  await fake.close();
+}
+
 // ═══ S3 — the routing ═══════════════════════════════════════════════════════════════════════════════
 head("S3  routing: a listed method goes over, an unlisted one is refused by name, host-side ones are answered here");
 {

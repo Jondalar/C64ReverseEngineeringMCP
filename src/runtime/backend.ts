@@ -91,6 +91,11 @@ const selKey = (r: Resolved) => (r.kind === "emulator" ? "emulator" : `c64u:${r.
 interface Held { backend: C64UBackend; host: string; rpcPort: number; record: HolderRecord; watch: ReturnType<typeof setInterval> }
 let held: Held | undefined;
 let exitHookInstalled = false;
+/** The last time the device ended the connection this process held: shown by the "selected, not held" answer. */
+let lastLost: { host: string; rpcPort: number; reason: string; at: string } | undefined;
+const OWN_SLOT_RETRY_MS = 3000;
+/** Does a -32001 text name a client of THIS process (`c64re-<role>-<pid>@…`; the device may rewrite the `@`)? */
+const ownClientNamed = (text: string): boolean => new RegExp(`c64re-(mcp|ui)-${process.pid}(?![0-9])`).test(text);
 
 const roleOf = (): "mcp" | "ui" => (process.env.C64RE_PROCESS_ROLE === "the workbench" ? "ui" : "mcp");
 
@@ -114,7 +119,8 @@ function selectCommand(host: string, rpcPort: number): string {
 function unheldMessage(host: string, rpcPort: number): string {
   const h = holderOf();
   if (h.who === "other" && h.record) return `${heldText(h.record)} — a board has one holder; ask that session, or select the emulator`;
-  const ended = h.ended ? ` (its holder ${h.ended.client}, pid ${h.ended.pid}, has ended)` : "";
+  const lost = lastLost && lastLost.host === host && lastLost.rpcPort === rpcPort ? ` (the device ended this process's connection at ${lastLost.at}: ${lastLost.reason})` : "";
+  const ended = lost || (h.ended ? ` (its holder ${h.ended.client}, pid ${h.ended.pid}, has ended)` : "");
   return `C64 Ultimate ${host} is selected, not held${ended} — ${selectCommand(host, rpcPort)} takes it`;
 }
 
@@ -325,8 +331,20 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
   // the new one has connected: a board that cannot be selected leaves the old choice (and its streams) as it was.
   const switching = !!held;
   const client = clientName(roleOf());
-  const backend = new C64UBackend({ host: spec.host, rpcPort, token: opts.token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
-  const report = await backend.connect({ paused: opts.paused, deferStreams: switching });
+  let backend: C64UBackend;
+  let report: Awaited<ReturnType<C64UBackend["connect"]>>;
+  // The device frees its one slot only once it has processed our close: a -32001 that names THIS process's own
+  // client is our just-closed connection, and is retried for a short while. Any other holder is refused at once.
+  const retryUntil = Date.now() + OWN_SLOT_RETRY_MS;
+  for (;;) {
+    backend = new C64UBackend({ host: spec.host, rpcPort, token: opts.token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
+    try { report = await backend.connect({ paused: opts.paused, deferStreams: switching }); break; }
+    catch (e) {
+      const ownSlot = e instanceof RpcLinkError && e.code === -32001 && ownClientNamed(e.message);
+      if (!ownSlot || Date.now() >= retryUntil) throw e;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
   const notes = [...report.notes];
   if (switching) {
     await releaseHeldBoard();
@@ -337,6 +355,9 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
   const rec = writeSelection({ backend: "c64u", by: byWho(), host: spec.host, rpcPort });
   recCache = { at: Date.now(), rec };
   held = { backend, host: spec.host, rpcPort, record, watch: watchSelection({ host: spec.host, rpcPort }) };
+  // The device ended the connection (gate, keep-alive timeout, power off): the holder file goes, so the board reads
+  // "selected, not held"; the reason stays on the backend and in lastLost. Nothing reconnects.
+  backend.onLost((reason) => { if (held?.backend === backend) { lastLost = { host: spec.host, rpcPort, reason, at: new Date().toISOString() }; void releaseHeldBoard(); } });
   installExitHook();
   lastKey = `c64u:${spec.host}:${rpcPort}`;
   return { identity: report.identity, notes };
@@ -419,7 +440,7 @@ export async function probeHost(t: ProbeTarget): Promise<DeviceRow> {
     if (code === -32001) return { ...base, outcome: "held", reason: why, selectable: false };
     if (code === -32010 || code === -32011) return { ...base, outcome: "token", reason: why, selectable: false };
     return { ...base, outcome: e instanceof RpcLinkError && e.kind === "refused" ? "not-offered" : "unreachable", reason: why, selectable: false };
-  } finally { link.close(); } // a probe gives the one slot straight back
+  } finally { await link.closeAndWait(); } // a probe gives the one slot back before it returns
 }
 
 export interface ListOptions {

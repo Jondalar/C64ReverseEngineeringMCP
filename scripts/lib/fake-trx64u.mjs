@@ -246,7 +246,9 @@ export async function startFakeTrx64u(o = {}) {
     conn.outcome = "held";
     holder = { ws, client, peer };
     ws.on("close", () => {
-      if (holder?.ws === ws) { holder = null; state.streams = {}; state.stopAllStreams(); state.upload = null; conn.closedAt = Date.now(); }
+      // The slot frees once the device has processed the close; `slotFreeDelayMs` models a device that is slow to (the real one was).
+      const free = () => { if (holder?.ws === ws) { holder = null; state.streams = {}; state.stopAllStreams(); state.upload = null; conn.closedAt = Date.now(); } };
+      if (o.slotFreeDelayMs) setTimeout(free, o.slotFreeDelayMs); else free();
     });
     ws.on("message", (data) => {
       let m;
@@ -279,6 +281,8 @@ export async function startFakeTrx64u(o = {}) {
     get holder() { return holder ? { client: holder.client, peer: holder.peer } : null; },
     /** drop the holder's connection from the device's side */
     dropHolder() { try { holder?.ws.terminate(); } catch { /* gone */ } },
+    /** the device's gate comes on: an unsolicited id-null -32012, then close 1008 */
+    gateDropHolder() { if (holder) refuse(holder.ws, -32012, "the gate is on: this connection holds no token", 1008); },
     callsOf: (method) => calls.filter((c) => c.method === method),
     async close() {
       state.stopAllStreams();

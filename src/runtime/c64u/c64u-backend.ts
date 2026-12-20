@@ -363,19 +363,29 @@ export class C64UBackend extends RuntimeMethods {
   private async openLink(): Promise<void> {
     if (this.link?.isOpen) return;
     this.link = new RpcLink(this.host, this.rpcPort, { token: this.token, client: this.client });
-    this.link.onNotification((n) => this.onAppNotification(n));
-    await this.link.open();
+    const link = this.link;
+    link.onNotification((n) => this.onAppNotification(n));
+    link.onDropped((reason) => {
+      // The device ended a connection we did not close. Nothing reconnects by itself: the holder is told, says why and lets go.
+      if (this.closed || this.link !== link || !this.connected) return;
+      this.connected = false;
+      this.lostReason = reason;
+      for (const h of this.lostHandlers) { try { h(reason); } catch { /* a listener must not break the link */ } }
+    });
+    await link.open();
   }
 
-  /** The held connection, reopened once if it dropped (the token is this holder's memory); a refusal says so in the device's words. */
+  /** Why the device ended our connection, when it did (nothing reconnects after that). */
+  lostReason: string | undefined;
+  private readonly lostHandlers = new Set<(reason: string) => void>();
+  onLost(h: (reason: string) => void): () => void { this.lostHandlers.add(h); return () => { this.lostHandlers.delete(h); }; }
+
+  /** The held connection; one the device ended is not reopened — the call says why it ended. */
   private async ensureLink(): Promise<RpcLink> {
     if (this.closed) throw new RpcLinkError(`C64 Ultimate ${this.host}: this process no longer holds the board`, "closed");
-    if (!this.link || !this.link.isOpen) {
-      this.connected = false;
-      await this.openLink();
-      this.connected = true;
-    }
-    return this.link!;
+    if (this.lostReason) throw new RpcLinkError(this.lostReason, "closed");
+    if (!this.link || !this.link.isOpen) throw new RpcLinkError(`C64 Ultimate ${this.host}: the connection is closed`, "closed");
+    return this.link;
   }
 
   private onAppNotification(n: { method: string; params?: unknown }): void {
@@ -405,8 +415,9 @@ export class C64UBackend extends RuntimeMethods {
       const s = this.streams;
       this.streams = null;
       if (s) { try { await s.stopStreams(); } catch { /* the device is gone: the sockets are closed regardless */ } }
-      this.link?.close();
+      const link = this.link;
       this.link = null;
+      if (link) await link.closeAndWait();
       this.binaryHandlers.clear();
     })();
     return this.closing;

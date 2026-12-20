@@ -66,6 +66,7 @@ export class RpcLink {
   private nextId = 1;
   private readonly pending = new Map<number, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private readonly handlers = new Set<(n: RpcNotification) => void>();
+  private readonly dropHandlers = new Set<(reason: string, code?: number) => void>();
   /** Set when the device refused us (held board, token) or told us why it closed. */
   private refusal: RpcLinkError | undefined;
   private closedLocally = false;
@@ -89,6 +90,12 @@ export class RpcLink {
   onNotification(h: (n: RpcNotification) => void): () => void {
     this.handlers.add(h);
     return () => { this.handlers.delete(h); };
+  }
+
+  /** Called once when the device ends a connection this side did not close (gate, keep-alive timeout, power off): `reason` is said in the device's words. */
+  onDropped(h: (reason: string, code?: number) => void): () => void {
+    this.dropHandlers.add(h);
+    return () => { this.dropHandlers.delete(h); };
   }
 
   /** Open the connection. Rejects with RpcLinkError naming what the device answered. */
@@ -152,16 +159,22 @@ export class RpcLink {
     else p.resolve(m.result);
   }
 
-  private onClose(code: number, reason: string): void {
+  private onClose(code: number, reason_: string): void {
     this.ws = null;
-    if (!this.refusal && (code === 1013 || code === 1008) && reason) {
-      this.refusal = new RpcLinkError(describeRpcFailure(this.host, code === 1013 ? -32001 : -32010, reason), "refused", code === 1013 ? -32001 : undefined);
+    if (!this.refusal && (code === 1013 || code === 1008) && reason_) {
+      this.refusal = new RpcLinkError(describeRpcFailure(this.host, code === 1013 ? -32001 : -32010, reason_), "refused", code === 1013 ? -32001 : undefined);
     }
     const err = this.closedLocally
       ? new RpcLinkError("the connection to the C64 Ultimate was closed here", "closed")
       : this.refusal ?? new RpcLinkError(this.goneMessage(), "gone");
     for (const { reject } of this.pending.values()) reject(err);
     this.pending.clear();
+    if (!this.closedLocally) {
+      let reason: string;
+      if (this.refusal?.code === -32012) reason = `C64 Ultimate ${this.host}: the board now wants its token — select again with the token from the device's UI service`;
+      else reason = this.refusal?.message ?? `C64 Ultimate ${this.host}: the device closed the connection (${code}${reason_ ? `: ${reason_}` : ""})`;
+      for (const h of this.dropHandlers) { try { h(reason, this.refusal?.code); } catch { /* a listener must not break the link */ } }
+    }
   }
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<T> {
@@ -190,11 +203,27 @@ export class RpcLink {
     this.ws = null;
   }
 
-  close(): void {
+  close(): void { void this.closeAndWait(0); }
+
+  /**
+   * Close the connection and wait until the device has answered the close (its close frame, or the socket
+   * ending), bounded by `timeoutMs`: the device frees its one slot only once it has processed the close, so
+   * an immediate re-select would be refused with our own name. Returns true when the device's end was seen.
+   */
+  closeAndWait(timeoutMs = 2000): Promise<boolean> {
     this.closedLocally = true;
-    try { this.ws?.close(1000); } catch { /* going away */ }
+    const ws = this.ws;
     this.ws = null;
     for (const { reject } of this.pending.values()) reject(new RpcLinkError("the connection to the C64 Ultimate was closed here", "closed"));
     this.pending.clear();
+    if (!ws || ws.readyState === WebSocket.CLOSED) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = (seen: boolean) => { if (timer) clearTimeout(timer); resolve(seen); };
+      ws.once("close", () => done(true));
+      try { ws.close(1000); } catch { done(false); return; }
+      if (timeoutMs <= 0) { done(false); return; }
+      timer = setTimeout(() => { try { ws.terminate(); } catch { /* going away */ } done(false); }, timeoutMs);
+    });
   }
 }
