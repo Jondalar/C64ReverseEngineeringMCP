@@ -1,0 +1,150 @@
+# Spec 923 — C64RE drives trx64u natively: one connection, held by the process that selects it
+
+**Status:** DRAFT (2026-12-20). Not built.
+**Repo:** C64RE. The device half is TRX64-Ultimate **U46** (`../../TRX64-Ultimate-u46/docs/specs/U46-c64re-native-rpc.md`,
+branch `u46-c64re-rpc`), agreed with the firmware session on 2026-12-20; its contract (§3 there) is what this spec drives.
+**Number:** 923 (registry: `specs/README.md`). Replaces **922** (the device token over REST, branch `spec/922-c64u-token`,
+never merged): dropped.
+**Supersedes:** Spec 889's bridge (§11/§12), its REST mapping (§5) and its discovery (§3) for a C64 Ultimate. 889's routing
+idea, refusals by name, the emulator-pass gate (§4b) and the stream receiver (§4c) stay and move.
+**Origin:** the owner, 2026-12-20 (relayed by the firmware session, then asked here): no Gideon REST, no bridge daemon,
+"C64RE RPC nativ … mit Handshake / Token"; one client — *"Wenn eine C64RE session connected ist, ist das Board ja belegt ..
+ist ja nur 1 runtime."* Asked here: **the process that selects the board holds it** ("Wer wählt, hält"), and the selection
+stays **machine-wide**.
+
+---
+
+## §1 The problem
+
+C64RE's `c64u` backend reaches a C64 Ultimate through three doors: the device's REST on port 80 (input, media, drives,
+machine, streams, the ident), the UDP ident on port 64, and one WebSocket to trxmon on 4312. A bridge daemon
+(`src/runtime/c64u-bridge/`) holds that one WebSocket and fans it out to the MCP servers and the workbench.
+
+Against trx64u (measured by the firmware session, 2026-12-20): `/v1/info` answers 401, UDP 64 answers nothing, so
+`runtime_backend list` finds nothing; trx64u has no `/Temp`, so REST uploads cannot work there; trxmon refuses input,
+media and machine methods as "the Ultimate's REST API". U46 moves all of it onto the 4312 socket with the emulator
+daemon's method names and shapes. C64RE has to speak that, and nothing else.
+
+Parts:
+- **P1 Link.** The URL carries the token and a client name; every refusal code of U46 §3.8 is told apart.
+- **P2 Holding.** One connection, held by the C64RE process that selected the board; every other C64RE process on the
+  machine sees who holds it.
+- **P3 Routing.** By the device's `ping` capabilities; the REST mapping goes.
+- **P4 Media.** Upload in chunks, then mount / run / load by the device path; the emulator-pass gate in-process.
+- **P5 Picture and sound.** The holder starts the device's UDP streams over RPC to itself and receives them in-process.
+- **P6 Workbench.** Select, token, "held by", and the board's picture when the workbench is the holder.
+- **P7 `runtime_backend`.** Named hosts only; select with a token; release.
+- **P8 Removal.** REST, ident, trxmon start, the bridge, spec 922; their smokes and docs.
+
+## §2 Scenarios
+
+```gherkin
+Scenario: an MCP session selects the board and holds it
+  Given trx64u at 192.168.1.64 with its token
+  When  runtime_backend select backend=c64u host=192.168.1.64 token=<token>
+  Then  the device is reached on 4312 with t=<token>&client=c64re-mcp-<pid>@<host>
+  And   ping says trx64-runtime/2, backend c64u, and its device identity
+  And   runtime-selection.json names the board and c64u-holder.json names this process
+  And   the video and audio streams run to this process
+
+Scenario: everyone else on the machine sees who holds it
+  Given an MCP session holds the board
+  When  the workbench opens, or another session calls runtime_render_screen
+  Then  both answer "C64 Ultimate 192.168.1.64 is held by c64re-mcp-<pid>@<host> since <time>"
+  And   neither opens a connection to the board
+
+Scenario: the holder ends
+  Given the holding process exits
+  Then  the board is "selected, not held"; a runtime_* call names the ended holder and the select that takes it
+  And   nothing takes the board by itself
+
+Scenario: a PRG reaches the board through an upload
+  Given a PRG whose bytes passed in the emulator
+  When  runtime_run_prg path=game.prg on the shared session
+  Then  upload/begin, upload/chunk …, upload/end send it in max_chunk pieces with its sha256
+  And   runtime/run_prg runs the device path upload/end returned
+```
+
+| # | Solves | Scenario | Test | Where |
+|---|---|---|---|---|
+| S1 | P1 | token and client in the URL; -32001 / -32010 / -32011 / -32012 / -32013 / -32014 / -32015 each reported by name | `scripts/smoke-923-native.mjs` against a fake trx64u | by hand / `npm run smoke:923` |
+| S2 | P2 | select writes selection + holder; a second process reads "held by"; holder gone → "selected, not held"; no implicit take | same | same |
+| S3 | P3 | a method the device lists goes to it; one it does not list is refused by name; host-side methods answered here | same | same |
+| S4 | P4 | upload in order, max_chunk from the device, sha256; ingress/open/mount/run/load map to it; a gate refusal sends nothing | same | same |
+| S5 | P5 | stream/start to this host's address on the connection, frames re-packed as 0x01/0x02, screenshot from the last frame, stream/stop on release | same (fake UDP sender) | same |
+| S6 | P6 | workbench: held-by banner; as holder, its browser gets the board's frames on its runtime WS URL | `scripts/smoke-923-ui.mjs` | by hand |
+| S7 | P7, P8 | `runtime_backend` without scan/REST params; no file under `c64u-bridge/`, no REST client; smokes and docs follow | `check:surface`, probe scripts | by hand |
+| S8 | P1–P5 | trx64u under ue2emu (the firmware session's CI build, `emu_ops.py` recipe): select with the token, ping, monitor, upload + run a PRG, mount a D64 + `LOAD"$"`, frames | `scripts/e2e-923-ue2emu.mjs` (skips loudly without the emulator) | by hand |
+| S9 | all | the board: U46 §5 "Board" list, with C64RE | owner | board |
+
+## §3 Decisions
+
+**D1 — The URL and the handshake.** `ws://<host>:<rpcPort>/?av=0&t=<token>&client=<name>`, `rpcPort` default 4312. `name` is
+`c64re-mcp-<pid>@<hostname>` or `c64re-ui-<pid>@<hostname>`, cut to the device's 31 characters. Then `ping`: it must say
+`runtime_version` 2 and `backend` "c64u"; its `device` is the identity C64RE shows (product, core, core version, firmware,
+video), its `capabilities.methods` the routing table (D3), its `limits` the upload sizes (D4). No token configured → no `t=`.
+
+**D2 — Codes.** -32001 board held (with the holder's name, verbatim); -32010 token missing and -32011 token refused (both at
+the handshake; the message says where the token comes from: the device's UI service); -32012 the method needs the token;
+-32013 refused on the device (its reason); -32014 no memory on the device; -32015 not now. Each becomes its own sentence,
+never "error -320xx". -32601 stays "this build does not serve it".
+
+**D3 — Holding.** The selection stays machine-wide in `runtime-selection.json` (`{backend: "c64u", host, rpcPort}`, no
+endpoint). The holder is the process that ran the select: it opens the one connection, keeps it, and writes
+`c64u-holder.json` (`{host, rpcPort, pid, client, since}`) in the same state directory; no secret in either file, the token
+lives in the holder's memory only. Any other C64RE process that is asked to reach the board reads the holder file and
+answers "held by …" without connecting. The holder's end (exit, `runtime_backend select backend=emulator`, `c64re down`)
+closes the connection — the device lets go of keys and streams (U46 D9) — and removes the holder file. A holder file
+whose pid is gone means "selected, not held": a runtime_* call says so, names the select that takes it, and takes nothing
+itself. Lost: co-driving the board from the workbench while an MCP session holds it — the human has the board's own
+screen, keyboard and joysticks (owner: "ist ja nur 1 runtime").
+
+**D4 — Routing.** One rule: a method in the device's `capabilities.methods` goes over the connection; a host-side method is
+answered here (`media/list_paths`, `media/browse`, `media/recent`, `session/screenshot` and `session/frame_indices` from
+the stream, `audio/start`/`audio/stop` as acks of the running stream); `media/ingress`, `media/open`, `media/mount`,
+`runtime/run_prg`, `session/load_prg` carrying a host path or `bytes_b64` are mapped by D5; everything else is refused by
+name with its way out (the emulator-only list of 889 stays). `REST_METHODS`, `API_CALL_VERBS`' REST half and the
+`afterRest` re-read go (U46 results carry `paused` and `pc`). Input methods route the same way: until the device lists
+them (U46 P7 waits for MultiCore's B1) they are refused by name as "this build does not serve input yet".
+
+**D5 — Media.** A host file or `bytes_b64` reaches the device as `upload/begin {name, size, sha256}` → `upload/chunk {id,
+offset, data_b64}` in `max_chunk` pieces, in order → `upload/end` → the device path; then `media/mount {path, unit,
+write_protected}`, `runtime/run_prg {prg_path, run}` or `session/load_prg {prg_path}`. A `load_address` other than the
+file's is written into the header before the upload (the device refuses it). Over `limits.max_upload` is refused before
+any byte is sent. The emulator-pass gate (889 §4b: the sha256 must have a recorded green emulator run in the project)
+runs in the holder before `upload/begin` — moved, not changed. `media/swap` and `media/persist` stay refused (no
+`download/*` yet; a written disk is lost at the next upload after its unmount, U46 §3.10). `load_prg` resets the machine
+on the device; its answer says so (`reset: true`).
+
+**D6 — Picture and sound.** At connect the holder starts both streams to itself: `stream/start {kind, ip, port}` with `ip`
+= the local address of its connection to the board (what the board can reach) and two free UDP ports; the existing
+receiver, video/audio decoders and relay (`src/runtime/c64u-streams/`) run in-process. `session/screenshot` and
+`session/frame_indices` answer from the last complete frame (the device has no frame method; owner, 2026-12-20). No UDP
+reaching the host → no picture, said by name with the ports. `stream/stop` on release.
+
+**D7 — Workbench.** The backend selector takes host, port and token; it shows the holder ("held by …, since …") from the
+holder file and offers "take" only when the holder is gone. When the workbench selects, the workbench server is the
+holder: it serves its browser the board on its runtime WS URL — the TRX64 wire with the 0x01/0x02 frames — in-process,
+from the code the bridge server has today (`c64u-bridge/server.ts` minus REST, lifecycle, multi-process and idle).
+
+**D8 — `runtime_backend`.** Actions `list` (the selection, the holder, and a `ping` of each named host — a host held by this
+machine's holder is read from the holder file, never connected to twice), `probe` (one host: connect, `ping`, close; a
+-32001 names who holds it), `select` (`backend`, `host`, `rpc_port`, `token`), and `select backend=emulator` as the
+release. Gone: `scan`, `broadcast`, `ident_port`, `rest_port`, `password`, `start_monitor`, `trxmon_path`, `via` (trx64u's
+monitor runs with the core; there is nothing to start).
+
+**D9 — Removal.** `src/runtime/c64u/rest.ts`, `rest-map.ts` (the device takes the daemon's key ids), `discovery.ts`,
+`start-monitor.ts`, `c64u-streams/control.ts`'s REST start, `src/runtime/c64u-bridge/` (its server code moves per D7),
+the `c64re c64u-bridge` CLI, the bridge parts of `down.ts`, `smoke:889-bridge`, the REST cases of `smoke:889` and
+`e2e:889-ue2emu` (replaced by S8). Spec 922's branch is deleted with the owner's OK; its board row says dropped. Docs that
+name REST, the ident, trxmon start or the bridge follow in the same commits.
+
+## §4 Not in scope
+
+- `download/*` (a written disk handed back), mDNS, more than one connection to the board.
+- A stock Ultimate or Gideon's firmware (trx64g): refused at select, as today.
+- The device side: U46.
+
+## §5 As built
+
+(empty)
