@@ -78,6 +78,12 @@ export class RpcLink {
     this.client = (opts.client ?? clientName("mcp")).slice(0, CLIENT_NAME_MAX);
   }
 
+  /** This host's address of the connection to the board: what the board can reach (the `ip` of stream/start). */
+  get localAddress(): string | undefined {
+    const a = (this.ws as unknown as { _socket?: { localAddress?: string } } | null)?._socket?.localAddress;
+    return a ? a.replace(/^::ffff:/, "") : undefined;
+  }
+
   get isOpen(): boolean { return !!this.ws && this.ws.readyState === WebSocket.OPEN; }
 
   onNotification(h: (n: RpcNotification) => void): () => void {

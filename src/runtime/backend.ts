@@ -281,6 +281,8 @@ export interface SelectOptions {
   token?: string;
   rpcPort?: number;
   projectDir?: string;
+  /** The address the board is told to send its picture and sound to (default: this host's address on the connection to the board). */
+  streamHost?: string;
   /** Leave the machine paused after select. */
   paused?: boolean;
 }
@@ -323,7 +325,7 @@ export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {})
   // the new one has connected: a board that cannot be selected leaves the old choice (and its streams) as it was.
   const switching = !!held;
   const client = clientName(roleOf());
-  const backend = new C64UBackend({ host: spec.host, rpcPort, token: opts.token, client, projectDir: opts.projectDir });
+  const backend = new C64UBackend({ host: spec.host, rpcPort, token: opts.token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
   const report = await backend.connect({ paused: opts.paused, deferStreams: switching });
   const notes = [...report.notes];
   if (switching) {

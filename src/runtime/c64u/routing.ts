@@ -147,11 +147,6 @@ const NOT_LISTED: ReadonlyArray<{ match: (m: string) => boolean; reason: string;
     wayOut: "update the core on the device; runtime_monitor speaks the device's own monitor verbs meanwhile, and a sandbox (runtime_sandbox_start) types on a machine of your own",
   },
   {
-    match: (m) => m === "media/ingress" || m === "media/open",
-    reason: "the device has no such method, and this version of C64RE has no upload path that maps it onto media/mount",
-    wayOut: "media/mount with a path that is already on the device",
-  },
-  {
     match: (m) => startsWithAny(m, ["media/", "runtime/run_prg", "session/load_prg"]),
     reason: "this build does not serve media and programs yet (its ping capabilities do not list it)",
     wayOut: "update the core on the device",

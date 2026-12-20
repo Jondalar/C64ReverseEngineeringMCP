@@ -759,13 +759,14 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
       // process cwd (which is how one relative prg_path could reach two different files).
       const mcpProject = resolveHeadlessProjectDir(context, { projectDir: project_dir, fileHint: prg_path });
       const absPrg = resolve(mcpProject, prg_path);
-      const r = await runtimeDaemon.loadPrg<{ loadAddress: number; endAddress: number; bytesLoaded: number }>(session_id, absPrg, addr);
+      const r = await runtimeDaemon.loadPrg<{ loadAddress: number; endAddress: number; bytesLoaded: number; reset?: boolean }>(session_id, absPrg, addr);
       return { content: [{ type: "text" as const, text: [
         `PRG loaded into RAM (Runtime Daemon).`,
         `Path: ${absPrg}`,
         `Load address: ${formatHexWord(r.loadAddress)}`,
         `End address: ${formatHexWord(r.endAddress)}`,
         `Bytes: ${r.bytesLoaded}`,
+        ...(r.reset ? [`The machine was RESET first: the device resets before it places a PRG (it cannot poke into a running machine), so what was in RAM is gone.`] : []),
       ].join("\n") }] };
     },
 ));

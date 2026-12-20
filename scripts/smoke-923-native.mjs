@@ -369,8 +369,8 @@ head("S3  routing: a listed method goes over, an unlisted one is refused by name
   check(fake.callsOf("session/type").length === 0 && fake.callsOf("session/key_down").length === 0, "…and nothing was sent");
   const joy = await rd.call("session/joystick_set", { port: 2, fire: true });
   check(joy?.ok === true && fake.callsOf("session/joystick_set").length === 1, "session/joystick_set (listed by this fake) goes over — the control for the two refused above");
-  const eIng = await rejects(rd.call("media/ingress", { kind: "disk", path: "x.d64" }));
-  check(eIng instanceof BackendRefusal && /media\/ingress: the device has no such method/.test(eIng.message), "media/ingress (no such device method) → refused by name, nothing sent", eIng?.message.slice(0, 100));
+  const eIng = await rejects(rd.call("media/ingress", { kind: "disk", path: join(proj, "x.d64") }));
+  check(eIng instanceof BackendRefusal && /media\/ingress: no such file/.test(eIng.message) && fake.callsOf("upload/begin").length === 0, "media/ingress is mapped onto uploads (phase 2): a file that does not exist is refused by name, nothing sent (scripts/smoke-923-media.mjs covers the rest)", eIng?.message.slice(0, 100));
   const eOv = await rejects(rd.call("runtime/overlay_run", {}));
   check(eOv instanceof BackendRefusal && /no overlay on C64 Ultimate hardware/.test(eOv.message) && /runtime_sandbox_start/.test(eOv.message), "an emulator-only method keeps its refusal and its way out");
   const eTr = await rejects(rd.call("trace/start", {}));
@@ -407,6 +407,13 @@ head("S3  routing: a listed method goes over, an unlisted one is refused by name
   await be.releaseHeldBoard();
   check(await until(() => fake.holder === null), "releaseHeldBoard closes the connection");
   await fake.close();
+}
+
+head("the temp state directories this smoke made are gone");
+{
+  const { rmSync } = await import("node:fs");
+  for (const d of stateDirs) rmSync(d, { recursive: true, force: true });
+  check(stateDirs.every((d) => !existsSync(d)), `${stateDirs.length} state directories removed (the exit hook removes them again on any failure path)`);
 }
 
 console.log(`\n${failCount === 0 ? "PASS" : "FAIL"}: ${pass} checks passed, ${failCount} failed`);

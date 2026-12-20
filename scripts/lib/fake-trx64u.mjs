@@ -14,13 +14,50 @@
 //                      table's keys, minus `omit`), device, limits.
 //   methods (§3.2-3.7) one table row each, answering the documented shape; every call is recorded.
 //
-// The table is data: `rows` below, overridable per test (`rows: { "session/type": (p) => … }`), and phase 2
-// extends it (uploads, streams) without a new server.
+//   uploads (§3.10)    upload/begin|chunk|end|abort: one open upload, chunks in order and within max_chunk, size within
+//                      max_upload, sha256 checked at the end; the finished file is `state.files.get(path)`.
+//   media (§3.3)       media/mount answers by the content of an uploaded file (type), run_prg / load_prg (`reset: true`).
+//   streams (§3.7)     stream/start sends REAL UDP datagrams in the Ultimate stream format (780-byte video packets, 770-byte
+//                      audio packets, `streamPacing` ms apart) to the ip:port it was told — or to `deliverTo`, when the
+//                      test says the told address is not one this machine can send to (10.0.2.2) — until stream/stop,
+//                      the holder's end or close().
+//
+// The table is data: `rows` below, overridable per test (`rows: { "session/type": (p) => … }`).
 
 import { createHash } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { WebSocketServer } from "ws";
 
 export const fail = (code, message) => Object.assign(new Error(message), { rpcCode: code });
+
+/** The stream's pixel pattern: what a frame `no` shows at (y, x). */
+export const streamColour = (frame, y, x) => (y * 7 + x + frame) & 15;
+
+/** One video frame as the Ultimate sends it: 4 lines per 780-byte datagram, the last one flagged. `seq` is the running packet counter. */
+export function videoFrameDatagrams(frame, height, seq0 = 0) {
+  const out = [];
+  let seq = seq0;
+  for (let line = 0; line < height; line += 4) {
+    const b = Buffer.alloc(780);
+    b.writeUInt16LE(seq++ & 0xffff, 0);
+    b.writeUInt16LE(frame & 0xffff, 2);
+    b.writeUInt16LE(line | (line + 4 >= height ? 0x8000 : 0), 4);
+    b.writeUInt16LE(384, 6); b[8] = 4; b[9] = 4; b.writeUInt16LE(0, 10);
+    for (let l = 0; l < 4; l++) for (let i = 0; i < 192; i++) {
+      b[12 + l * 192 + i] = streamColour(frame, line + l, 2 * i) | (streamColour(frame, line + l, 2 * i + 1) << 4);
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+/** One audio datagram: seq u16le, 192 stereo s16le frames. */
+export function audioDatagram(seq) {
+  const b = Buffer.alloc(770);
+  b.writeUInt16LE(seq & 0xffff, 0);
+  for (let i = 0; i < 192; i++) { b.writeInt16LE(((seq * 192 + i) % 200) * 50 - 5000, 2 + i * 4); b.writeInt16LE(0, 4 + i * 4); }
+  return b;
+}
 
 const sanitizeClient = (c) => (c ?? "").slice(0, 31).replace(/[^A-Za-z0-9._-]/g, "_");
 
@@ -49,13 +86,27 @@ function defaultRows(state) {
     "session/joystick_set": { gated: true, run: () => ({ ok: true }) },
     "session/joystick_clear": { gated: true, run: () => ({ ok: true }) },
     // media and programs (§3.3)
-    "media/mount": { gated: true, run: (p) => withPc({ mountedPath: p.path, type: "d64", slot: p.unit ?? 8, sha256: "0".repeat(64) }) },
-    "media/unmount": { gated: true, run: () => withPc({ ok: true }) },
+    "media/mount": { gated: true, run: (p) => {
+      const f = state.files.get(p.path);
+      const head = f ? f.subarray(0, 16).toString("latin1") : "";
+      const type = head === "C64 CARTRIDGE   " ? "crt" : head.startsWith("GCR-1541") ? "g64" : "d64";
+      if (f && f.length < 1024 && type === "d64") throw fail(-32602, "media/mount: not a medium (a PRG goes to runtime/run_prg)");
+      state.mounted[type === "crt" ? "cartridge" : (p.unit ?? 8)] = p.path;
+      return withPc({ mountedPath: p.path, type, slot: type === "crt" ? "cartridge" : (p.unit ?? 8), sha256: f ? createHash("sha256").update(f).digest("hex") : "0".repeat(64), write_protected: p.write_protected ?? false });
+    } },
+    "media/unmount": { gated: true, run: (p) => { if (p.role === "cartridge") delete state.mounted.cartridge; else delete state.mounted[p.unit ?? 8]; return withPc({ ok: true }); } },
     "runtime/run_prg": { gated: true, run: (p) => {
       if (typeof p.bytes_b64 === "string") throw fail(-32602, "bytes_b64: upload it first (upload/begin, upload/chunk, upload/end)");
-      return { loadAddress: 0x0801, action: "BASIC RUN" };
+      const f = state.files.get(p.prg_path);
+      const la = f ? f[0] | (f[1] << 8) : 0x0801;
+      return { loadAddress: la, action: p.run !== undefined ? `g $${Number(p.run).toString(16).padStart(4, "0")}` : (la === 0x0801 ? "BASIC RUN" : `g $${la.toString(16).padStart(4, "0")} (default = load address)`) };
     } },
-    "session/load_prg": { gated: true, run: (p) => ({ loadAddress: 0x0801, endAddress: 0x0900, bytesLoaded: 256, reset: true, prg_path: p.prg_path }) },
+    "session/load_prg": { gated: true, run: (p) => {
+      if (p.run !== undefined) throw fail(-32602, "session/load_prg: runtime/run_prg does it");
+      const f = state.files.get(p.prg_path);
+      const la = f ? f[0] | (f[1] << 8) : 0x0801, n = f ? f.length - 2 : 256;
+      return { loadAddress: la, endAddress: (la + n - 1) & 0xffff, bytesLoaded: n, reset: true, prg_path: p.prg_path };
+    } },
     // drives and machine (§3.4, §3.5)
     "session/drive_status": { run: (p) => withPc({ device: Number(p.unit ?? 8), powered: true, type: "1541", busId: 8, disk: null, kinds: ["d64", "g64"] }) },
     "session/drive_power": { gated: true, run: (p) => ({ device: Number(p.unit ?? 8), powered: p.on !== false }) },
@@ -68,13 +119,18 @@ function defaultRows(state) {
     // streams (§3.7)
     "stream/start": { gated: true, run: (p) => {
       if (!p.ip) throw fail(-32602, "stream/start: ip is required");
+      if (p.kind !== "video" && p.kind !== "audio") throw fail(-32602, "stream/start: kind is video or audio");
       state.streams[p.kind] = `${p.ip}:${p.port}`;
+      state.startStreamSender(p.kind, p.deliverTo ?? p.ip, p.port);
       return { kind: p.kind, dest: `${p.ip}:${p.port}`, message: "started" };
     } },
-    "stream/stop": { gated: true, run: (p) => { delete state.streams[p.kind]; return { kind: p.kind, stopped: true }; } },
+    "stream/stop": { gated: true, run: (p) => { delete state.streams[p.kind]; state.stopStreamSender(p.kind); return { kind: p.kind, stopped: true }; } },
     // uploads (§3.10)
     "upload/begin": { gated: true, run: (p) => {
       if (state.upload) throw fail(-32013, `an upload is open already: end or abort u${state.upload.id}`);
+      if (!p.name) throw fail(-32602, "upload/begin: name is required");
+      if (typeof p.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(p.sha256)) throw fail(-32602, "upload/begin: sha256 is 64 hex characters");
+      if (!(p.size > 0) || p.size > state.limits.max_upload) throw fail(-32013, `upload/begin: size ${p.size} is 0 or over the maximum ${state.limits.max_upload}`);
       const id = ++state.uploads;
       state.upload = { id, name: p.name, size: p.size, sha256: p.sha256, got: [], received: 0 };
       return { id, max_chunk: state.limits.max_chunk };
@@ -85,6 +141,8 @@ function defaultRows(state) {
       if (p.offset !== u.received) throw fail(-32602, `upload/chunk: offset ${p.offset} is not the ${u.received} bytes received so far`);
       const buf = Buffer.from(String(p.data_b64), "base64");
       if (buf.length > state.limits.max_chunk) throw fail(-32602, "upload/chunk: more than max_chunk");
+      if (u.received + buf.length > u.size) throw fail(-32602, "upload/chunk: past size");
+      if (state.failChunkAt !== undefined && u.got.length === state.failChunkAt) throw fail(-32013, "upload/chunk: a write failed (the file is removed, the upload is ended)");
       u.got.push(buf); u.received += buf.length;
       return { received: u.received };
     } },
@@ -96,7 +154,10 @@ function defaultRows(state) {
       if (all.length !== u.size) throw fail(-32602, "upload/end: fewer bytes than size");
       const sha = createHash("sha256").update(all).digest("hex");
       if (sha !== u.sha256) throw fail(-32013, "upload/end: the hash is not sha256");
-      const path = `/SD/cores/trx64u/c64re/${u.id}-${u.name}`;
+      const head = all.subarray(0, 16).toString("latin1");
+      const ext = head === "C64 CARTRIDGE   " ? "crt" : head.startsWith("GCR-1541") ? "g64" : all.length === 174848 ? "d64" : null;
+      const base = String(u.name).replace(/\.[^.]*$/, "").slice(-48).replace(/[^A-Za-z0-9._-]/g, "_");
+      const path = `/SD/cores/trx64u/c64re/${u.id}-${ext ? `${base}.${ext}` : String(u.name).slice(-48).replace(/[^A-Za-z0-9._-]/g, "_")}`;
       state.files.set(path, all);
       return { path, size: all.length, sha256: sha };
     } },
@@ -113,13 +174,34 @@ function defaultRows(state) {
  * @param {object}   [o.limits]           ping.limits
  * @param {object}   [o.pingOverride]     fields merged over the ping answer (a wrong epoch, a wrong backend…)
  * @param {boolean}  [o.paused]           the machine starts paused (the monitor does)
+ * @param {string}   [o.deliverTo]        send the stream datagrams here whatever ip stream/start was told
+ * @param {number}   [o.streamPacing]     ms between video frames / audio packets (default 25)
+ * @param {boolean}  [o.streamsWhilePaused] keep sending while the machine is paused (the real stream is quiet then)
+ * @param {number}   [o.failChunkAt]      the upload/chunk with this index (0-based) fails with -32013
  * @param {boolean}  [o.gateAfterConnect] a gated method answers -32012 on every connection (the gate came on after its upgrade)
  */
 export async function startFakeTrx64u(o = {}) {
   const state = {
-    paused: o.paused ?? true, pc: 0xe5cd, streams: {}, uploads: 0, upload: null, files: new Map(),
+    paused: o.paused ?? true, pc: 0xe5cd, streams: {}, uploads: 0, upload: null, files: new Map(), mounted: {}, failChunkAt: o.failChunkAt,
     limits: { max_upload: 8454144, max_chunk: 11904, ...(o.limits ?? {}) },
   };
+  // the UDP side of stream/start: real datagrams, one timer per kind
+  const senders = {};
+  const udp = createSocket("udp4");
+  udp.on("error", () => { /* a closed port is the receiver's business */ });
+  const pacing = o.streamPacing ?? 25;
+  state.startStreamSender = (kind, ip, port) => {
+    state.stopStreamSender(kind);
+    const dest = o.deliverTo ?? ip;
+    let n = 0, seq = 0;
+    senders[kind] = setInterval(() => {
+      if (state.paused && o.streamsWhilePaused !== true) return;
+      if (kind === "video") { for (const d of videoFrameDatagrams(++n, 272, seq)) udp.send(d, port, dest); seq += 68; state.framesSent = n; }
+      else { udp.send(audioDatagram(seq++), port, dest); state.audioSent = seq; }
+    }, pacing);
+  };
+  state.stopStreamSender = (kind) => { if (senders[kind]) { clearInterval(senders[kind]); delete senders[kind]; } };
+  state.stopAllStreams = () => { for (const k of Object.keys(senders)) state.stopStreamSender(k); };
   const rows = { ...defaultRows(state), ...(o.rows ?? {}) };
   for (const n of o.omit ?? []) delete rows[n];
   const device = o.device ?? {
@@ -164,7 +246,7 @@ export async function startFakeTrx64u(o = {}) {
     conn.outcome = "held";
     holder = { ws, client, peer };
     ws.on("close", () => {
-      if (holder?.ws === ws) { holder = null; state.streams = {}; state.upload = null; conn.closedAt = Date.now(); }
+      if (holder?.ws === ws) { holder = null; state.streams = {}; state.stopAllStreams(); state.upload = null; conn.closedAt = Date.now(); }
     });
     ws.on("message", (data) => {
       let m;
@@ -199,6 +281,8 @@ export async function startFakeTrx64u(o = {}) {
     dropHolder() { try { holder?.ws.terminate(); } catch { /* gone */ } },
     callsOf: (method) => calls.filter((c) => c.method === method),
     async close() {
+      state.stopAllStreams();
+      try { udp.close(); } catch { /* closed */ }
       for (const c of wss.clients) { try { c.terminate(); } catch { /* gone */ } }
       await new Promise((r) => wss.close(() => r()));
     },

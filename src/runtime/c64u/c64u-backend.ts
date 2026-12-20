@@ -17,7 +17,8 @@ import { EXPECTED_RUNTIME_PROTOCOL, parseRuntimeProtocol } from "../setup-recipe
 import { RuntimeMethods, type BackendIdentity, type BackendNotification } from "../runtime-methods.js";
 import { NoFrameSource, type FrameSource } from "./frame-source.js";
 import { StreamsFrameSource } from "./streams-frame-source.js";
-import { C64UStreams, localAddressTowards, type RestCaller } from "../c64u-streams/index.js";
+import { C64UStreams, localAddressTowards, type StreamCaller } from "../c64u-streams/index.js";
+import { UploadRefusal, limitsOf, mediumType, prgLoadAddress, uploadBytes, withLoadAddress, type MediumType } from "./upload.js";
 import { RpcError, RpcLink, RpcLinkError, clientName } from "./rpc-link.js";
 import { DISK_KINDS } from "./rest-map.js";
 import { APP_NOTIFICATIONS, API_CALL_VERBS, capabilityGaps, parseCapabilities, refusalText, routeOf } from "./routing.js";
@@ -27,11 +28,11 @@ export const DEFAULT_RPC_PORT = 4312;
 
 /** Where the device is told to send its video and audio, as this process listens. */
 export interface StreamsConfig {
-  /** This host as the device reaches it. Default: `C64RE_C64U_RECEIVER_HOST`, else the local address towards the device. */
+  /** This host as the device reaches it (`ip` of stream/start). Default: `C64RE_C64U_STREAM_HOST`, else the local address of the connection to the board. Under an emulated board on user-mode networking the guest reaches this host only as 10.0.2.2. */
   receiverHost?: string;
-  /** UDP port for video. Default `C64RE_C64U_VIDEO_PORT`, else 11000; 0 = a free port. */
+  /** UDP port for video. Default `C64RE_C64U_VIDEO_PORT`, else a free port. */
   videoPort?: number;
-  /** UDP port for audio. Default `C64RE_C64U_AUDIO_PORT`, else 11001; 0 = a free port. */
+  /** UDP port for audio. Default `C64RE_C64U_AUDIO_PORT`, else a free port. */
   audioPort?: number;
   bindAddress?: string;
   /** Only datagrams from this address count. Default: the device's address (`C64RE_C64U_STREAM_SOURCE` overrides; `any` = no filter). */
@@ -41,9 +42,9 @@ export interface StreamsConfig {
   stopTimeoutMs?: number;
 }
 
-/** The ports are fixed by default so a restart of this process keeps receiving what the device was told. */
-export const DEFAULT_VIDEO_PORT = 11000;
-export const DEFAULT_AUDIO_PORT = 11001;
+/** Free ports by default: the holder starts the streams at every select and stops them at its end, nothing outlives it. */
+export const DEFAULT_VIDEO_PORT = 0;
+export const DEFAULT_AUDIO_PORT = 0;
 
 function envPort(name: string, dflt: number): number {
   const raw = process.env[name]?.trim();
@@ -74,6 +75,8 @@ export interface C64UOptions {
   projectDir?: string;
   /** `false`: this backend never starts the device's video/audio streams. */
   streams?: false | StreamsConfig;
+  /** Shorthand for `streams.receiverHost`: the address the board is told to send its streams to. */
+  streamHost?: string;
 }
 
 export interface ConnectOptions {
@@ -88,6 +91,11 @@ export interface ConnectReport {
   /** What happened, in order, for the tool to say. */
   notes: string[];
 }
+
+/** The methods that take a medium: with a host path or bytes_b64 they are mapped onto an upload (D5). */
+const MEDIA_DOORS: ReadonlySet<string> = new Set(["media/ingress", "media/open", "media/mount", "runtime/run_prg", "session/load_prg"]);
+/** A path on the device's own volumes (what `upload/end` returns, or a file on its card): never a file of this machine, unless one exists here by that name. */
+const DEVICE_PATH = /^\/(SD|USB\d*|Flash|Temp)(\/|$)/i;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -267,30 +275,12 @@ export class C64UBackend extends RuntimeMethods {
 
   // ---- the device's picture and sound -------------------------------------------------------
 
-  /**
-   * The stream controller's transport, over the connection: `stream/start` / `stream/stop` with the
-   * address and port the receiver listens on.
-   */
-  private streamRpc(): RestCaller {
-    return async (req) => {
-      const m = /^\/v1\/streams\/(video|audio):(start|stop)(?:\?ip=(.+))?$/.exec(req.path);
-      if (!m) return { status: 400, body: `not a stream request: ${req.path}` };
+  /** The stream controller's transport: `stream/start` / `stream/stop` over the held connection. */
+  private streamRpc(): StreamCaller {
+    return async (method, params, timeoutMs) => {
       const link = this.link;
       if (!link || !link.isOpen) throw new RpcLinkError(`C64 Ultimate ${this.host}: the connection is closed`, "closed");
-      const params: Record<string, unknown> = { kind: m[1] };
-      if (m[2] === "start") {
-        const dest = decodeURIComponent(m[3] ?? "");
-        const cut = dest.lastIndexOf(":");
-        params.ip = dest.slice(0, cut);
-        params.port = Number(dest.slice(cut + 1));
-      }
-      try {
-        await link.call(`stream/${m[2]}`, params, req.timeoutMs);
-        return { status: 200, body: "{}" };
-      } catch (e) {
-        if (e instanceof RpcError) return { status: 409, body: e.message };
-        throw e;
-      }
+      return link.call(method, params, timeoutMs);
     };
   }
 
@@ -310,7 +300,11 @@ export class C64UBackend extends RuntimeMethods {
   private async openStreams(): Promise<string[]> {
     const cfg = this.opts.streams || {};
     try {
-      const receiverHost = cfg.receiverHost ?? (process.env.C64RE_C64U_RECEIVER_HOST?.trim() || await localAddressTowards(this.host));
+      if (!this.served?.has("stream/start")) {
+        this.streamTrouble = "the device's ping capabilities do not list stream/start: this build cannot be told where to send its picture and sound";
+        return [`picture and sound unavailable: ${this.streamTrouble}`];
+      }
+      const receiverHost = cfg.receiverHost ?? this.opts.streamHost ?? (process.env.C64RE_C64U_STREAM_HOST?.trim() || this.link?.localAddress || await localAddressTowards(this.host));
       const videoPort = cfg.videoPort ?? envPort("C64RE_C64U_VIDEO_PORT", DEFAULT_VIDEO_PORT);
       const audioPort = cfg.audioPort ?? envPort("C64RE_C64U_AUDIO_PORT", DEFAULT_AUDIO_PORT);
       const srcSetting = cfg.sourceAddress ?? (process.env.C64RE_C64U_STREAM_SOURCE?.trim() || undefined);
@@ -320,7 +314,7 @@ export class C64UBackend extends RuntimeMethods {
       else if (isIP(this.host)) sourceAddress = this.host;
       else { try { sourceAddress = (await lookup(this.host, { family: 4 })).address; } catch { sourceAddress = undefined; } }
       const streams = new C64UStreams({
-        rest: this.streamRpc(),
+        call: this.streamRpc(),
         receiverHost,
         deviceHost: sourceAddress,
         bindAddress: cfg.bindAddress,
@@ -430,6 +424,10 @@ export class C64UBackend extends RuntimeMethods {
 
   async call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<T> {
     if (!this.served) throw new BackendRefusal(`${method}: C64 Ultimate ${this.host} is not connected — select it with runtime_backend`);
+    if (MEDIA_DOORS.has(method)) {
+      const door = await this.mediaDoor(method, params, timeoutMs);
+      if (door.handled) return door.value as T;
+    }
     const route = routeOf(method, this.served);
     if (route.kind === "refuse") throw new BackendRefusal(refusalText(method, route));
     if (route.kind === "rpc") return (await this.rpc(method, params, timeoutMs)) as T;
@@ -515,25 +513,117 @@ export class C64UBackend extends RuntimeMethods {
     return isAbsolute(p) ? p : resolve(this.projectDir ?? process.cwd(), p);
   }
 
-  private readMedium(path: string): { abs: string; name: string; bytes: Uint8Array } {
-    const abs = this.resolvePath(path);
-    if (!existsSync(abs)) throw new BackendRefusal(`no such file: ${abs} — nothing was sent to the device`);
-    return { abs, name: basename(abs), bytes: new Uint8Array(readFileSync(abs)) };
+  /** The path names a file on the device and not one of this machine. */
+  private isDevicePath(p: string): boolean {
+    return DEVICE_PATH.test(p) && !existsSync(this.resolvePath(p));
   }
 
   /** §4b — bytes reach the device only with a recorded green emulator pass. */
-  private gate(name: string, bytes: Uint8Array, _path?: string): void {
+  private gate(name: string, bytes: Uint8Array): void {
     const refusal = gateRefusal({ name, bytes, projectDir: this.projectDir });
     if (refusal) throw new BackendRefusal(refusal);
   }
 
-  private mediaFrom(p: Record<string, unknown>, what: string): { abs?: string; name: string; bytes: Uint8Array } {
-    if (typeof p.bytes_b64 === "string") {
-      return { name: typeof p.name === "string" && p.name ? p.name : "(uploaded bytes)", bytes: new Uint8Array(Buffer.from(p.bytes_b64, "base64")) };
+  private uploadChain: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Spec 923 D5 — a host file or `bytes_b64` for media/ingress, media/open, media/mount, runtime/run_prg,
+   * session/load_prg: gate (in this process), `upload/begin` → `upload/chunk` … → `upload/end`, then the
+   * device method with the device path `upload/end` returned. A path on the device's own volumes goes to
+   * the device method as it is (nothing uploaded); `handled: false` leaves such a call to the plain routing.
+   */
+  private async mediaDoor(method: string, p: Record<string, unknown>, timeoutMs: number): Promise<{ handled: false } | { handled: true; value: unknown }> {
+    const served = this.served!;
+    const key = method === "runtime/run_prg" || method === "session/load_prg" ? "prg_path" : "path";
+    const given = typeof p[key] === "string" ? p[key] as string : (typeof p.path === "string" ? p.path as string : undefined);
+    const hasBytes = typeof p.bytes_b64 === "string";
+    const kind = typeof p.kind === "string" ? p.kind : undefined;
+    const eject = method === "media/ingress" && kind === "eject";
+    const onDevice = !hasBytes && !!given && this.isDevicePath(given);
+    // A device method that already takes its own path: nothing of this machine in the call.
+    if (method !== "media/ingress" && method !== "media/open" && !hasBytes && (!given || onDevice)) return { handled: false };
+
+    const refuse = (why: string, way: string) => new BackendRefusal(`${method}: ${why} — ${way}`);
+    const noUpload = (missing: string[]) => refuse(
+      `this build does not serve uploads yet (its ping capabilities do not list ${missing.join(", ")})`,
+      "update the core on the device; media/mount takes a path that is already on the device");
+
+    if (eject) {
+      const role = typeof p.role === "string" ? p.role : "drive8";
+      const params = role === "cartridge" || role === "auto" ? { role } : { unit: Number(p.unit ?? p.slot ?? 8) };
+      if (!served.has("media/unmount")) throw refuse("this build does not serve media and programs yet (its ping capabilities do not list media/unmount)", "update the core on the device");
+      return { handled: true, value: await this.rpc("media/unmount", params, timeoutMs) };
     }
-    const path = typeof p.path === "string" ? p.path : typeof p.prg_path === "string" ? p.prg_path : undefined;
-    if (!path) throw new BackendRefusal(`${what}: needs a path (or bytes_b64)`);
-    return this.readMedium(path);
+
+    let medium: { name: string; bytes: Uint8Array; abs?: string } | undefined;
+    let type: MediumType | undefined;
+    if (!onDevice) {
+      if (hasBytes) medium = { name: typeof p.name === "string" && p.name ? p.name : "", bytes: new Uint8Array(Buffer.from(p.bytes_b64 as string, "base64")) };
+      else {
+        if (!given) throw new BackendRefusal(`${method}: needs a path (or bytes_b64)`);
+        const abs = this.resolvePath(given);
+        if (!existsSync(abs)) throw new BackendRefusal(`${method}: no such file: ${abs} — nothing was sent to the device`);
+        medium = { name: basename(abs), bytes: new Uint8Array(readFileSync(abs)), abs };
+      }
+      type = mediumType(medium.bytes);
+      if (!medium.name) medium.name = `upload.${type}`;
+    } else {
+      const ext = extname(given!).slice(1).toLowerCase();
+      type = ext === "prg" ? "prg" : (ext as MediumType);
+    }
+
+    // Where it goes.
+    let target: "media/mount" | "runtime/run_prg" | "session/load_prg";
+    if (method === "media/mount") target = "media/mount";
+    else if (method === "runtime/run_prg") target = "runtime/run_prg";
+    else if (method === "session/load_prg") target = "session/load_prg";
+    else if (method === "media/ingress" && kind === "prg") target = p.mode === "inject-run" ? "runtime/run_prg" : "session/load_prg";
+    else if (method === "media/ingress" && (kind === "disk" || kind === "crt")) target = "media/mount";
+    else target = type === "prg" ? "runtime/run_prg" : "media/mount";
+    if ((target === "media/mount") !== (type !== "prg")) {
+      // a PRG handed to a mount, or a disk to a program method: said here, before a byte is sent
+      throw refuse(`${medium?.name ?? given} is ${type === "prg" ? "a PRG" : `a ${type} image`} by content, and ${target} takes ${target === "media/mount" ? "a disk or cartridge image" : "a PRG"}`, "use the method that fits the medium");
+    }
+
+    const missing = [...(onDevice ? [] : ["upload/begin"]), target].filter((m) => !served.has(m));
+    if (missing.length) {
+      if (missing.includes("upload/begin")) throw noUpload(["upload/begin", ...(served.has(target) ? [] : [target])]);
+      const r = routeOf(target, served);
+      throw refuse(r.kind === "refuse" ? r.reason : "this build does not serve it", r.kind === "refuse" ? r.wayOut : "update the core on the device");
+    }
+
+    let devicePath = given!;
+    let up: Awaited<ReturnType<typeof uploadBytes>> | undefined;
+    if (medium) {
+      this.gate(medium.name, medium.bytes);
+      let bytes = medium.bytes;
+      const want = p.load_address ?? p.loadAddress;
+      if (type === "prg" && want !== undefined && want !== null && want !== "") {
+        const addr = typeof want === "number" ? want : parseInt(String(want).replace(/^(\$|0x)/i, ""), 16);
+        if (!Number.isInteger(addr) || addr < 0 || addr > 0xffff) throw new BackendRefusal(`${method}: load_address ${JSON.stringify(want)} is not an address ($0000-$FFFF)`);
+        if (addr !== prgLoadAddress(bytes)) bytes = withLoadAddress(bytes, addr);
+      }
+      const limits = limitsOf(this.limits);
+      const link = await this.ensureLink();
+      const run = this.uploadChain.then(() => uploadBytes((m, params, t) => link.call(m, params, t), medium!.name, bytes, limits), () => uploadBytes((m, params, t) => link.call(m, params, t), medium!.name, bytes, limits));
+      this.uploadChain = run.catch(() => undefined);
+      try { up = await run; }
+      catch (e) { if (e instanceof UploadRefusal) throw new BackendRefusal(`${method}: ${e.message}`); throw e; }
+      devicePath = up.path;
+    }
+
+    const send: Record<string, unknown> = target === "media/mount"
+      ? { path: devicePath, ...(type === "crt" ? {} : { unit: Number(p.unit ?? p.slot ?? 8) }), ...(p.write_protected !== undefined ? { write_protected: p.write_protected } : {}) }
+      : target === "runtime/run_prg"
+        ? { prg_path: devicePath, ...((p.run ?? p.entry) !== undefined ? { run: p.run ?? p.entry } : {}) }
+        : { prg_path: devicePath };
+    const answer = await this.rpc(target, send, timeoutMs);
+    if (medium?.abs && target === "media/mount") {
+      this.recentMedia.unshift({ path: medium.abs, type: type!, mountedAt: new Date().toISOString() });
+      this.recentMedia.length = Math.min(this.recentMedia.length, 20);
+    }
+    const value = isObj(answer) ? { ...answer, ...(up ? { upload: { path: up.path, size: up.size, sha256: up.sha256, chunks: up.chunks, chunkBytes: up.chunkBytes } } : {}) } : answer;
+    return { handled: true, value };
   }
 
   private async doScreenshot(): Promise<unknown> {

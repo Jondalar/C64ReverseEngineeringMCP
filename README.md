@@ -195,10 +195,10 @@ and the workbench follow a switch made by either, and the page says so when the 
 made it. A device is served by a bridge (`c64re c64u-bridge`), a process of its own that
 holds the device's connection and speaks the runtime's protocol: the page connects to it
 directly and the assistant uses it at the same time, so both drive the one machine. The
-device sends picture and sound over UDP to the machine running the bridge: ports 11000
-(video) and 11001 (audio), or `C64RE_C64U_VIDEO_PORT` / `C64RE_C64U_AUDIO_PORT`;
-`C64RE_C64U_RECEIVER_HOST` names this machine's address when the automatic choice is wrong
-for the device's network. While the device's machine is paused (breakpoint, freeze, scrub)
+device sends picture and sound over UDP to the machine running the bridge: free ports
+(or `C64RE_C64U_VIDEO_PORT` / `C64RE_C64U_AUDIO_PORT`);
+`C64RE_C64U_STREAM_HOST` (or `stream_host` on `runtime_backend select`) names this machine's
+address when the automatic choice is wrong for the device's network. While the device's machine is paused (breakpoint, freeze, scrub)
 it sends no video: the Live tab keeps the last frame and marks it PAUSED, with its age.
 
 Two things to know. Media, PRGs and cartridges reach a device only if the exact same bytes
