@@ -1,9 +1,9 @@
 {
-  "total": 309,
+  "total": 310,
   "specCount": 0,
   "advancedCandidate": 105,
   "byNamespace": {
-    "runtime": 97,
+    "runtime": 98,
     "list": 20,
     "project": 14,
     "save": 10,
@@ -903,7 +903,7 @@
       "ns": "link",
       "hasSpec": false,
       "firstSentence": "Attach an ASM artifact to a payload entity when the automatic stem-match is wrong.",
-      "desc": "Attach an ASM artifact to a payload entity when the automatic stem-match is wrong. Use after registering a disassembly that covers a payload's bytes. Not for creating the payload (use the extraction tools) or generic entity links (use link_entities). Inputs: payload id, asm artifact id. Returns: updated payload. Idempotent.",
+      "desc": "Attach an ASM artifact to a payload entity when the automatic stem-match is wrong. Use after registering a disassembly that covers a payload's bytes. Not for creating the payload (use the extraction tools) or generic entity links (use link_entities). Inputs: payload id, asm artifact id, optional remove=true to take that asm artifact off the payload instead of adding it (the artifact stays registered; once off, unregister_files can take a superseded listing out). Returns: updated payload. Idempotent.",
       "tier": "default?"
     },
     {
@@ -1849,6 +1849,15 @@
       "hasSpec": false,
       "firstSentence": "Cheat-candidate finder: diff two checkpoint anchors' full RAM to find addresses that DECREASED (candidate life/health/ammo counters), ranked smallest-delta first.",
       "desc": "Cheat-candidate finder: diff two checkpoint anchors' full RAM to find addresses that DECREASED (candidate life/health/ammo counters), ranked smallest-delta first. Use after capturing two anchors around a loss. Not for a general diff of two checkpoints (use runtime_diff_snapshots). The FINDER half of the cheat loop; verify a candidate by freezing an address (a variant whose source puts the original value back at that addr, tried in a .feature file with runtime_feature_run) to confirm it holds across the scenario. Inputs: session_id, before (anchor before the loss), after (anchor after), max?. Returns: ranked candidates {addr, before, after, delta}.",
+      "tier": "default?"
+    },
+    {
+      "name": "runtime_folder_device",
+      "file": "server-tools/runtime.ts",
+      "ns": "runtime",
+      "hasSpec": false,
+      "firstSentence": "Put a host folder (or an SD2IEC card) on a session's IEC bus as a device of its own, take it off again, or list what is attached.",
+      "desc": "Put a host folder (or an SD2IEC card) on a session's IEC bus as a device of its own, take it off again, or list what is attached. A folder device serves the files of a host folder to LOAD/SAVE/directory like a drive would, without a disk image. profile ultimate (default) and vice differ only in timing; profile sd2iec is an SD2IEC: its own line behaviour, path is a folder (the card; .d64/.d81 inside open with CD:name) or ONE .d64/.d81 image mounted at the root, read-only; open_us/sector_us set how long its card takes to open a file and to read on (sd2iec only). Attaching on the SHARED session changes the human's machine; a sandbox session works on a COPY of a folder, and an image is used read-only in place. A unit that a powered drive answers to is refused: pass power_off_drive to switch that drive off first (only done if it is powered; the answer says what was switched); power_on_drive on detach switches it back on. Events the device saw (e.g. a JiffyDOS probe an SD2IEC answered) show in action=list as folderEvents. There is no JiffyDOS and no fast loader yet. Use to serve a folder of PRGs/files to a program, or to test an SD2IEC-style card. Not for disk images in a drive (use runtime_media_mount). Inputs: session_id (\"shared\" = the human's live machine, sb-… = a sandbox), action attach|detach|list (default list), unit 8-11 (attach/detach), path (attach; absolute or project-relative), profile, read_only, boot (the file LOAD\"*\" loads), open_us, sector_us, power_off_drive (attach), power_on_drive (detach). Returns: JSON — attach: the daemon's answer {unit,path,read_only,boot,profile} + driveSwitched; detach: {unit,detached} + driveSwitched; list: { folders, folderEvents, drives }.",
       "tier": "default?"
     },
     {

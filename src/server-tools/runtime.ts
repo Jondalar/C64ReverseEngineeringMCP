@@ -885,6 +885,82 @@ export function registerRuntimeTools(server: McpServer, context: ServerToolConte
   );
 
   server.tool(
+    "runtime_folder_device",
+    "Put a host folder (or an SD2IEC card) on a session's IEC bus as a device of its own, take it off again, or list what is attached. A folder device serves the files of a host folder to LOAD/SAVE/directory like a drive would, without a disk image. profile ultimate (default) and vice differ only in timing; profile sd2iec is an SD2IEC: its own line behaviour, path is a folder (the card; .d64/.d81 inside open with CD:name) or ONE .d64/.d81 image mounted at the root, read-only; open_us/sector_us set how long its card takes to open a file and to read on (sd2iec only). Attaching on the SHARED session changes the human's machine; a sandbox session works on a COPY of a folder, and an image is used read-only in place. A unit that a powered drive answers to is refused: pass power_off_drive to switch that drive off first (only done if it is powered; the answer says what was switched); power_on_drive on detach switches it back on. Events the device saw (e.g. a JiffyDOS probe an SD2IEC answered) show in action=list as folderEvents. There is no JiffyDOS and no fast loader yet. Use to serve a folder of PRGs/files to a program, or to test an SD2IEC-style card. Not for disk images in a drive (use runtime_media_mount). Inputs: session_id (\"shared\" = the human's live machine, sb-… = a sandbox), action attach|detach|list (default list), unit 8-11 (attach/detach), path (attach; absolute or project-relative), profile, read_only, boot (the file LOAD\"*\" loads), open_us, sector_us, power_off_drive (attach), power_on_drive (detach). Returns: JSON — attach: the daemon's answer {unit,path,read_only,boot,profile} + driveSwitched; detach: {unit,detached} + driveSwitched; list: { folders, folderEvents, drives }.",
+    {
+      session_id: z.string().describe("Session to act on — \"shared\" is the live machine the human is watching, sb-… a sandbox"),
+      action: z.enum(["attach", "detach", "list"]).default("list"),
+      unit: z.number().int().min(8).max(11).optional().describe("IEC unit 8-11; required for attach and detach"),
+      path: z.string().optional().describe("attach: host folder, or with profile sd2iec one .d64/.d81 image. Absolute or project-relative."),
+      profile: z.enum(["ultimate", "vice", "sd2iec"]).optional().describe("Default ultimate. sd2iec needs a TRX64 runtime that has the SD2IEC device."),
+      read_only: z.boolean().optional().describe("Answer 26 to every write"),
+      boot: z.string().optional().describe("The host path (below the folder) that LOAD\"*\" loads"),
+      open_us: z.number().int().min(0).optional().describe("sd2iec only: microseconds the card takes to open a file"),
+      sector_us: z.number().int().min(0).optional().describe("sd2iec only: microseconds the card takes to read on"),
+      power_off_drive: z.boolean().optional().describe("attach: switch off the powered drive that answers at `unit` first (the folder device cannot share a unit with it)"),
+      power_on_drive: z.boolean().optional().describe("detach: switch the drive at `unit` back on afterwards"),
+    },
+    safeHandler("runtime_folder_device", async ({ session_id, action, unit, path, profile, read_only, boot, open_us, sector_us, power_off_drive, power_on_drive }) => {
+      // Spec 891 — the daemon's device/folder_* methods; session_id routes to the shared session or the sandbox.
+      const { runtimeDaemon } = await import("../runtime/backend.js");
+      const { REQUIRED_TRX64_VERSION } = await import("../runtime/setup-recipe.js");
+      const out = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }] });
+      type Drive = { unit: number; powered: boolean; type?: string; disk?: unknown };
+      type State = { drives?: Drive[]; folders?: unknown; folderEvents?: unknown };
+      const state = async () => (await runtimeDaemon.call("session/state", { session_id })) as State;
+      const driveAt = (st: State, u: number): Drive | undefined => (st.drives ?? []).find((d) => d.unit === u);
+      const power = (u: number, on: boolean) => runtimeDaemon.call("session/drive_power", { session_id, unit: u, on });
+
+      if (action === "list") {
+        const st = await state();
+        const folders = st.folders ?? (await runtimeDaemon.call("device/folders", { session_id }));
+        return out({ folders, folderEvents: st.folderEvents ?? [], drives: st.drives ?? [] });
+      }
+      if (unit === undefined) throw new Error(`runtime_folder_device: action ${action} needs \`unit\` (8-11). Nothing was changed.`);
+
+      if (action === "detach") {
+        const detached = (await runtimeDaemon.call("device/folder_detach", { session_id, unit })) as Record<string, unknown>;
+        let driveSwitched: unknown = null;
+        if (power_on_drive) {
+          const d = driveAt(await state(), unit);
+          if (!d) driveSwitched = { unit, switched: "none", reason: "no drive position answers at this unit" };
+          else if (d.powered) driveSwitched = { unit, switched: "none", reason: "the drive is already on" };
+          else { await power(unit, true); driveSwitched = { unit, switched: "on" }; }
+        }
+        return out({ ...detached, driveSwitched });
+      }
+
+      if (!path) throw new Error("runtime_folder_device: action attach needs `path`. Nothing was changed.");
+      const params: Record<string, unknown> = { session_id, unit, path: resolveCallerMediaPath(path) };
+      for (const [k, v] of Object.entries({ profile, read_only, boot, open_us, sector_us })) if (v !== undefined) params[k] = v;
+      // Ask for the folder devices before any drive is switched: a backend without folder
+      // devices (the C64 Ultimate refuses device/* by name) refuses here, with nothing changed.
+      await runtimeDaemon.call("device/folders", { session_id });
+      const poweredHere = driveAt(await state(), unit)?.powered === true;
+      let driveSwitched: unknown = null;
+      if (power_off_drive && poweredHere) {
+        await power(unit, false);
+        driveSwitched = { unit, switched: "off" };
+      }
+      try {
+        const attached = (await runtimeDaemon.call("device/folder_attach", params)) as Record<string, unknown>;
+        return out({ ...attached, driveSwitched });
+      } catch (e) {
+        let message = e instanceof Error ? e.message : String(e);
+        if (driveSwitched) {
+          try { await power(unit, true); message += `\nThe drive at unit ${unit} that was switched off for this attach is switched back on.`; }
+          catch (pe) { message += `\nThe drive at unit ${unit} was switched off for this attach and could NOT be switched back on: ${pe instanceof Error ? pe.message : String(pe)}`; }
+        }
+        if (poweredHere && !power_off_drive) message += `\nA powered drive answers at unit ${unit}: pass power_off_drive: true to switch it off first (action detach with power_on_drive: true gives it back).`;
+        if (profile === "sd2iec" && /profile[^\n]*`ultimate` or `vice`/.test(message)) {
+          message += `\nThis runtime predates the SD2IEC device: profile sd2iec needs a newer TRX64 release than the pinned ${REQUIRED_TRX64_VERSION}.`;
+        }
+        throw new Error(message);
+      }
+    }),
+  );
+
+  server.tool(
     "runtime_swap_disk_and_continue",
     "Answer a game's \"Insert side N. (RETURN)\" prompt in ONE call, the hardware way: eject the old disk → run so the 1541 senses the removal → insert the new disk → run so it senses the insertion → press RETURN → run on so the prompt advances. Use this for a multi-disk title that WAITS for a side-swap. Not for a title that isn't waiting (use runtime_media_swap for the atomic path, which gives the drive no cycles to sense the change). Read the screen first (runtime_render_screen) to know which side is asked for. Inputs: session_id, path (new image), optional confirm_input (default RETURN), confirm_hold_cycles (default 400000), settle_cycles, post_cycles, unit (8-11, default 8). Returns: { ok, mounted, screenBefore, screenAfter, promptLine:{row,before,after}|null, promptCleared (the lowest non-blank row before the swap reads differently after), advanced (the 40x25 text screen changed), stopped:{step,reason,pc}|null (a breakpoint, observer or JAM stopped a step), c64Cycles, detail:{ eject, insert, ejectCycle, insertCycle, confirmCycle, settleCycles:{afterEject,afterInsert}, postCycles, confirmInput, confirmHoldCycles, diskPersisted? } }. Screens are the text-matrix decode: a bitmap screen reads as noise, so judge a bitmap title by rendering it.",
     {

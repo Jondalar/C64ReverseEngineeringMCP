@@ -617,13 +617,17 @@ inventory.
    - tools: `contract_set`, `contract_show`
    - persist: contract
    - ask human when: no contract is set — the questions a kickoff should ask are returned instead
-2. _(llm)_ Read the model back in one call — boundaries with their citations, what is open, what was already refuted — and assert or remove a boundary where the picture changed.
+2. _(llm)_ Turn what is owed into the plan: work packages in order, each with its own done-when, as the human agreed them. Each step of a package is a card whose done-when C64RE checks itself; the worker reports on its card with agent_record_step, a human gate is judged on the card, and a package closes only when every card of it is kept.
+   - tools: `plan`, `card`, `agent_record_step`
+   - persist: plan, cards and their verdicts
+   - ask human when: the packages are not agreed, or a card waits for a human's decision
+3. _(llm)_ Read the model back in one call — boundaries with their citations, what is open, what was already refuted — and assert or remove a boundary where the picture changed.
    - tools: `model_read`, `model_assert`, `model_remove`
    - persist: boundaries
-3. _(llm)_ Check completeness against the required relationships and fill the ones you can answer with evidence.
+4. _(llm)_ Check completeness against the required relationships and fill the ones you can answer with evidence.
    - tools: `project_slots`, `slot_record`
    - persist: slot answers
-4. _(llm)_ Let the critic argue against the project's own records — claims the graph contradicts, findings without evidence, orphans — and read what a severity actually means before acting on it.
+5. _(llm)_ Let the critic argue against the project's own records — claims the graph contradicts, findings without evidence, orphans — and read what a severity actually means before acting on it.
    - tools: `project_critique`, `critic_checks`, `agent_record_step`
    - persist: critique findings
 

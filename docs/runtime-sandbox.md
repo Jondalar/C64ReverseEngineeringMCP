@@ -198,6 +198,14 @@ same copy, with what the program wrote to it. The copy goes with the sandbox; th
 image is byte-identical after a run or a session, however it ends. A runtime that does not
 report `noWriteback` after `--scratch` is refused at the start. There is no write-back option.
 
+**A folder on the bus.** `runtime_folder_device` puts a host folder (or an SD2IEC card) on a
+session's IEC bus as a device of its own, so `LOAD"*",8,1` reads the folder's files with no
+disk image. In a sandbox the folder is copied into the scratch and only the copy is served; a
+single `.d64`/`.d81` given to profile `sd2iec` is used read-only in place. A unit a powered
+drive answers at is refused unless `power_off_drive` switches that drive off first;
+`power_on_drive` on detach gives it back. `action: "list"` shows the devices and the events
+they saw (`folderEvents`). Profile `sd2iec` needs a TRX64 runtime newer than the pinned one.
+
 **Every runtime tool, the same.** The routing is by session id: `sb-…` goes to that
 sandbox's daemon, anything else to the active backend as before. The verdict per tool lives
 in code — `src/runtime/sandbox-parity.ts`:

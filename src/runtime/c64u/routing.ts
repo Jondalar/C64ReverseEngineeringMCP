@@ -137,6 +137,11 @@ const REFUSALS: readonly RefusalRule[] = [
     wayOut: "checkpoint/restore the anchor, then session/read_memory",
   },
   {
+    match: (m) => m.startsWith("device/folder"),
+    reason: "a folder device is a bus device of the emulator: the IEC bus of a C64 Ultimate is the device's own, and it has no method that puts a host folder on it",
+    wayOut: "start a machine of your own with runtime_sandbox_start (always the emulator, whatever backend is selected) and call runtime_folder_device with that session_id",
+  },
+  {
     match: (m) => startsWithAny(m, ["device/", "fs/", "asm/", "cart/", "media/events"]),
     reason: "a host-side (emulator workbench) method with no counterpart on a C64 Ultimate",
     wayOut: "media come from the host through media/mount, media/open or media/ingress",
