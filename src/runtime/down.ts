@@ -18,6 +18,7 @@ import { platformProc, type EndHow, type PlatformProc } from "./platform-proc.js
 import {
   bridgeRegistryDir, readBridgeEntry, readJson, readSelection, removeFile, selectionFile, stateDir, type BridgeRegistryEntry,
 } from "./c64u-bridge/state.js";
+import { holderFile } from "./state-dir.js";
 
 /** What `--keep` names. "ui" covers the launcher, the workspace server and the dev server. */
 export type KeepGroup = "ui" | "bridge" | "sandbox" | "daemon";
@@ -53,6 +54,8 @@ export interface DownReport {
   lines: DownLine[];
   hold: boolean;
   selectionRemoved: boolean;
+  /** The C64 Ultimate holder file was removed: the holding process closes its connection to the board within a second. */
+  holderRemoved: boolean;
   registryRemoved: string[];
   /** Everything that is still there (a ledger process alive, a listener on a known port). */
   left: string[];
@@ -158,9 +161,12 @@ export async function runDown(o: DownOptions): Promise<DownReport> {
 
   // 3  the selection (it names a bridge that is gone now), the bridge registry, the stale records
   let selectionRemoved = false;
+  let holderRemoved = false;
   const registryRemoved: string[] = [];
   if (!o.project && !keep.has("bridge")) {
     if (existsSync(selectionFile())) { removeFile(selectionFile()); selectionRemoved = true; }
+    // The holder of a C64 Ultimate lets go within a second of seeing its selection and holder file gone (Spec 923 D3).
+    if (existsSync(holderFile())) { removeFile(holderFile()); holderRemoved = true; }
     try {
       for (const n of readdirSync(bridgeRegistryDir())) {
         if (!n.endsWith(".json") && !n.endsWith(".lock")) continue;
@@ -195,7 +201,7 @@ export async function runDown(o: DownOptions): Promise<DownReport> {
   }
 
   const report: DownReport = {
-    lines, hold, selectionRemoved, registryRemoved, left,
+    lines, hold, selectionRemoved, holderRemoved, registryRemoved, left,
     exitCode: left.length ? 1 : 0, text: "",
   };
   report.text = renderDown(report, o);
@@ -229,6 +235,7 @@ function renderDown(r: DownReport, o: DownOptions): string {
   const tag: Record<LineAction, string> = { ended: "ended  ", gone: "gone   ", dropped: "dropped", kept: "kept   ", left: "LEFT   ", foreign: "FOREIGN" };
   for (const l of r.lines) out.push(`  ${tag[l.action]} ${l.detail}`);
   if (r.selectionRemoved) out.push("  removed runtime-selection.json");
+  if (r.holderRemoved) out.push("  removed c64u-holder.json (the process that holds the C64 Ultimate lets go of it within a second)");
   if (r.registryRemoved.length) out.push(`  removed bridge registry entries: ${r.registryRemoved.join(", ")}`);
   out.push(r.hold ? "  hold written: nothing starts by itself until `c64re up` (or `c64re ui`, runtime_session_start, selecting a C64U)" : "  no hold written (a partial down)");
   out.push(r.left.length ? `  LEFT: ${r.left.length} thing(s) still there — exit 1` : "  nothing of C64RE is running — exit 0");
@@ -289,7 +296,7 @@ export async function runStatus(proc: PlatformProc = platformProc): Promise<Stat
     rows.push({ record: e.record, uptime: uptimeOf(e.record.startedAt), idle: await idleOf(e.record) });
   }
   const sel = readSelection();
-  const selection = !sel ? "none (the emulator is the default)" : sel.kind === "emulator" ? `the emulator (chosen by ${sel.by})` : `C64 Ultimate ${sel.device?.host}:${sel.device?.restPort} via ${sel.endpoint} (chosen by ${sel.by})`;
+  const selection = !sel ? "none (the emulator is the default)" : sel.backend === "emulator" ? `the emulator (chosen by ${sel.by})` : `C64 Ultimate ${sel.host}:${sel.rpcPort} (chosen by ${sel.by})`;
   const h = readHold();
   const known = knownPorts();
   const portSet = new Set<number>([...known.runtime, ...known.ui, ...rows.flatMap((x) => (x.record.port ? [x.record.port] : []))]);

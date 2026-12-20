@@ -1,4 +1,4 @@
-// Spec 889 §11 — the C64RE side of the bridge: "the C64U is selected" is a runtime endpoint.
+// RETIRED by Spec 923 (nothing selects through a bridge any more). Spec 889 §11 — the C64RE side of the bridge: "the C64U is selected" is a runtime endpoint.
 //
 // `RuntimeDaemonClient` connects to the bridge as to any daemon (same wire, same handshake). What
 // differs is only the policy: the endpoint is the bridge's, bringing it up is `ensureBridge`
@@ -8,7 +8,7 @@
 import { RuntimeDaemonClient, type DaemonPolicy } from "../daemon-client.js";
 import type { BackendIdentity } from "../runtime-methods.js";
 import { bridgeConfigFor, ensureBridge, pingBridge } from "./launch.js";
-import { pidAlive, writeSelection, type SelectionRecord } from "./state.js";
+import { pidAlive, type SelectionRecord } from "./state.js";
 
 export interface BridgeTarget {
   host: string;
@@ -41,12 +41,6 @@ export class BridgeClient extends RuntimeDaemonClient {
         }));
         t.endpoint = handle.endpoint;
         t.bridgePid = handle.pid;
-        const rec = writeSelection({
-          kind: "c64u", by: `${process.env.C64RE_PROCESS_ROLE ?? "c64re"}:${process.pid}`,
-          device: { host: t.host, restPort: t.restPort }, endpoint: handle.endpoint, bridgePid: handle.pid,
-          config: { rpcPort: t.config?.rpcPort, trxmonPath: t.config?.trxmonPath, paused: t.config?.paused },
-        });
-        onStarted?.(rec);
         return !handle.attached;
       },
       killStalled: false,

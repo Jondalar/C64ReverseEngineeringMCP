@@ -23,19 +23,23 @@ export interface BackendIdentity {
   /** Present for the C64U. */
   device?: {
     host: string;
-    restPort: number;
     rpcPort?: number;
-    board?: string;
+    /** The `client=` name the device knows the holder by. */
+    client?: string;
     core?: string;
-    caps?: string;
+    coreVersion?: string;
     product?: string;
     firmwareVersion?: string;
     gitCommit?: string;
-    hostname?: string;
+    /** The device's own `video` identity block and `limits` (upload sizes), as its ping gave them. */
+    video?: unknown;
+    limits?: unknown;
+    /** Who holds the board, when it is not this process (a "held by" answer). */
+    heldBy?: { client: string; pid: number; since: string };
     runtimeVersion?: string;
     trxmonVersion?: string;
     build?: unknown;
-    capabilities: "listed" | "not listed (an older app: -32601 decides per method)";
+    capabilities: "listed" | "not connected";
     capabilityGaps: string[];
     runState?: string;
     /** Video/audio stream state (ports, per-stream start phase, paused). */

@@ -466,7 +466,7 @@ const server = createServer((req, res) => {
         reachable: !rt.error,
         backend: "c64u",
         projectDir: options.projectDir,
-        hint: rt.error ? `C64 Ultimate bridge: ${rt.error} — start the monitor from the backend selector, or select the emulator` : undefined,
+        hint: rt.error ? `${rt.error} — or select the emulator` : undefined,
       }));
     });
     return;

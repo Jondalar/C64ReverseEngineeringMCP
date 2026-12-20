@@ -1,5 +1,9 @@
 // Spec 889 §11 — the C64U bridge: the facade as a daemon of its own.
 //
+// RETIRED by Spec 923: C64RE's tools no longer start or use it (the process that selects a board holds it
+// in-process). It stays compiling until its removal; its backend no longer speaks REST, so it reaches a
+// board only as far as the runtime socket without a token goes.
+//
 // A WebSocket server that speaks the TRX64 daemon's wire protocol — JSON-RPC 2.0 text frames, the
 // same notifications, the binary A/V frames (`[type u8][seq u32 LE][payload]`, 0x01 VIC frame,
 // 0x02 audio) — and answers it from a C64 Ultimate instead of an emulated machine. It holds the
@@ -109,10 +113,7 @@ export class BridgeServer {
 
   constructor(private readonly opts: BridgeOptions) {
     this._project = opts.projectDir || process.env.C64RE_PROJECT_DIR || undefined;
-    this.backend = new C64UBackend({
-      host: opts.host, restPort: opts.restPort, rpcPort: opts.rpcPort, password: opts.password,
-      trxmonPath: opts.trxmonPath, fetchImpl: opts.fetchImpl, streams: opts.streams, projectDir: this._project,
-    });
+    this.backend = new C64UBackend({ host: opts.host, rpcPort: opts.rpcPort, streams: opts.streams, projectDir: this._project });
     this.idle = new IdleClock(opts.idleExitSeconds ?? 0);
   }
 
@@ -161,7 +162,7 @@ export class BridgeServer {
     }
 
     this.connectPromise = this.backend
-      .connect({ startMonitor: this.opts.startMonitor, paused: this.opts.paused, deferStreams: this.opts.deferStreams })
+      .connect({ paused: this.opts.paused, deferStreams: this.opts.deferStreams })
       .then((r: ConnectReport) => {
         this._notes = r.notes;
         this._state = "ready";
@@ -267,7 +268,7 @@ export class BridgeServer {
       case "bridge/probe": {
         await this.connectPromise;
         if (this._state === "failed") throw new Error(this._error);
-        return this.backend.probeHeld();
+        return this.backend.call("ping", {}, 5000);
       }
       case "bridge/begin_streams": {
         await this.connectPromise;
@@ -301,7 +302,7 @@ export class BridgeServer {
       backend: "c64u",
       project: this._project ?? null,
       idleExit: this.idle.status(),
-      device: identity.device ?? { host: this.opts.host, restPort: this.backend.restPort },
+      device: identity.device ?? { host: this.opts.host, restPort: (this.opts.restPort ?? 80) },
       label: identity.label,
       bridge: this.bridgeBlock(),
     };

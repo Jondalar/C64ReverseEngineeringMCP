@@ -611,11 +611,11 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
         : await activeIdentity();
       const dev = backendId.device;
       const backendLine = backendId.kind === "c64u" && dev
-        ? `Backend: ${backendId.label} — real hardware${dev.board ? `, board ${dev.board}` : ""}${dev.product ? `, ${dev.product}` : ""}` +
+        ? `Backend: ${backendId.label} — real hardware${dev.product ? `, ${dev.product}` : ""}${dev.core ? `, core ${dev.core}${dev.coreVersion ? ` ${dev.coreVersion}` : ""}` : ""}` +
           `${dev.firmwareVersion ? `, firmware ${dev.firmwareVersion}` : ""}${dev.trxmonVersion ? `, ${dev.trxmonVersion}` : ""}` +
-          `${dev.runtimeVersion ? ` (${dev.runtimeVersion})` : ""}; REST :${dev.restPort}, app :${dev.rpcPort ?? "?"}` +
-          `${backendId.endpoint ? `; through the C64U bridge at ${backendId.endpoint}` : ""}` +
-          `${dev.capabilityGaps.length ? `; routed here but not served by this trxmon: ${dev.capabilityGaps.join(", ")}` : ""}`
+          `${dev.runtimeVersion ? ` (${dev.runtimeVersion})` : ""}; runtime port :${dev.rpcPort ?? "?"}` +
+          `${dev.client ? `, held by this process as ${dev.client}` : ""}` +
+          `${dev.capabilityGaps.length ? `; expected by C64RE, not served by this device: ${dev.capabilityGaps.join(", ")}` : ""}`
         : `Backend: ${backendId.label}${backendId.endpoint ? ` at ${backendId.endpoint}` : ""}${backendId.version ? `, build ${backendId.version}` : ""}`;
       // Spec 863 — which C64 it is, and whether that is the one the project remembers.
       const { describeMachine, machineIdentity } = await import("../runtime/machine-model.js");

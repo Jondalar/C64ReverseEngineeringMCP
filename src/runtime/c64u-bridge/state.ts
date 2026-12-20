@@ -1,18 +1,15 @@
 // Spec 889 §11/§12 — the machine-wide state the C64U bridge and its clients share.
 //
-// Two small files under one directory (`C64RE_STATE_DIR`, else `~/.c64re`), nothing else:
+// `runtime-selection.json` (Spec 923): which runtime this machine's C64RE processes (MCP servers, the
+// workbench) reach — the emulator, or `{backend:"c64u", host, rpcPort}`. Who holds the board is the
+// holder file (state-dir.ts). The bridge registry below belongs to the retired bridge daemon.
 //
-//   runtime-selection.json            which runtime this machine's C64RE processes (MCP servers, the
-//                                     workbench) reach: the emulator, or a C64U bridge's endpoint.
-//   c64u-bridges/<host>_<rest>.json   the bridge that serves one device: port, pid. The registry a
-//                                     second start finds the running bridge by.
-//
-// No secret ever goes in either file (the REST password lives in memory only).
+// No secret ever goes in a file (the device's token lives in the holder's memory only).
 
 import { join } from "node:path";
 // The machine-wide state directory and the small file helpers live in ../state-dir.ts (the sandbox,
 // the process ledger and the hold use them without touching any C64U code).
-import { readJson, removeFile, stateDir, writeJsonAtomic } from "../state-dir.js";
+import { pidAlive, readJson, removeFile, stateDir, writeJsonAtomic } from "../state-dir.js";
 export { readJson, removeFile, stateDir, writeJsonAtomic };
 
 export function selectionFile(): string { return join(stateDir(), "runtime-selection.json"); }
@@ -25,12 +22,7 @@ export function bridgeLogFile(host: string, restPort: number): string {
   return join(bridgeRegistryDir(), `${deviceKey(host, restPort).replace(/[^A-Za-z0-9._-]/g, "_")}.log`);
 }
 
-/** Is a process with this pid alive on this machine (a signal-0 probe; EPERM = alive, not ours)? */
-export function pidAlive(pid: number | undefined): boolean {
-  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
-}
+export { pidAlive };
 
 // ---- the registry entry of a running bridge -----------------------------------------------------
 
@@ -54,22 +46,19 @@ export interface SelectionRecord {
   v: 1;
   /** Strictly increasing: a reader that sees a higher number than its own knows a switch happened. */
   seq: number;
-  kind: "emulator" | "c64u";
+  backend: "emulator" | "c64u";
   at: string;
   /** Who switched: "<role>:<pid>". */
   by: string;
-  /** C64U only. */
-  device?: { host: string; restPort: number };
-  endpoint?: string;
-  bridgePid?: number;
-  /** What a respawn of the bridge needs; never a secret. */
-  config?: { rpcPort?: number; trxmonPath?: string; paused?: boolean };
+  /** C64U only: the board and the port its runtime socket answers on. */
+  host?: string;
+  rpcPort?: number;
 }
 
 export function readSelection(): SelectionRecord | undefined {
   const r = readJson<SelectionRecord>(selectionFile());
-  if (!r || (r.kind !== "emulator" && r.kind !== "c64u")) return undefined;
-  if (r.kind === "c64u" && (!r.endpoint || !r.device)) return undefined;
+  if (!r || (r.backend !== "emulator" && r.backend !== "c64u")) return undefined;
+  if (r.backend === "c64u" && (typeof r.host !== "string" || typeof r.rpcPort !== "number")) return undefined;
   return r;
 }
 
