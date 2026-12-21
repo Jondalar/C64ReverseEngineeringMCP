@@ -114,7 +114,7 @@ for (const d of ["specs", "bugs", "scripts", "samples", "tests", ".githooks", ".
 
 // Nothing that is anybody's media, by extension rather than by directory — a stray disk
 // image somewhere unexpected is exactly what a directory list would miss.
-const media = paths.filter((p) => /\.(d64|g64|d81|crt|prg|t64|tap|nib|c64re|c64retrace|duckdb)$/i.test(p));
+const media = paths.filter((p) => /\.(d64|g64|d71|g71|d81|crt|prg|t64|tap|nib|c64re|c64retrace|duckdb)$/i.test(p));
 check(media.length === 0, "no media, image or trace file of any kind", media.slice(0, 3).join(", "));
 
 const roms = paths.filter((p) => /resources\/roms\//.test(p) || /\.bin$/i.test(p));

@@ -177,5 +177,91 @@ if (!C1541) {
   }
 }
 
+// ---- S5: the MCP doors on the static side ------------------------------------------------------
+head("S5  inspect_disk, extract_disk and disk_sector_allocation take a D71 and a G71 (MCP, stdio)");
+{
+  const { startMcp } = await import("./lib/mcp-stdio.mjs");
+  const ROOT = join(import.meta.dirname, "..");
+  const proj = join(dir, "proj");
+  mkdirSync(proj, { recursive: true });
+  const m = startMcp({ root: ROOT, cwd: proj, env: { C64RE_PROJECT_DIR: proj, C64RE_FULL_TOOLS: "1" } });
+  try {
+    await m.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "smoke-924", version: "1" } });
+    await m.call("project_init", { project_dir: proj, name: "smoke-924", preferred_assembler: "kickass" });
+    await m.call("agent_onboard", { project_dir: proj });
+    for (const [img, fmt] of [[p2, "D71"], [p3, "G71"]]) {
+      const ins = await m.call("inspect_disk", { project_dir: proj, image_path: img });
+      check(ins.includes(`Format: ${fmt}`) && ins.includes("side2 (PRG) - 31 blocks @ 40/0") && /\d+ blocks free\./.test(ins), `inspect_disk: ${fmt}, the side-2 file and the blocks free line`, ins.slice(0, 300));
+      const ext = await m.call("extract_disk", { project_dir: proj, image_path: img });
+      check(!ext.startsWith("#") && /tail/i.test(ext), `extract_disk takes the ${fmt}`, ext.slice(0, 300));
+      const out = await m.call("disk_sector_allocation", { project_dir: proj, image_path: img });
+      check(/on 70 tracks/.test(out) && /60\/S3|T60\/S3/.test(out), `disk_sector_allocation names the unexplained sector on side 2 of the ${fmt}`, out.slice(0, 400));
+    }
+    const all = await m.call("disk_sector_allocation", { project_dir: proj, image_path: p2 });
+    check(!/\bfree\b/i.test(all), "the allocation never calls anything free", all.split("\n").filter((l) => /\bfree\b/i.test(l)).join(" | "));
+    // registration: kind d71/g71, in input/disk and loose in input/, never moved
+    mkdirSync(join(proj, "input", "disk"), { recursive: true });
+    writeFileSync(join(proj, "input", "disk", "a.d71"), s2);
+    writeFileSync(join(proj, "input", "b.d71"), s2);
+    writeFileSync(join(proj, "input", "disk", "c.g71"), g71);
+    writeFileSync(join(proj, "input", "d.g71"), g71);
+    await m.call("project_inventory_sync", { project_dir: proj });
+    const { ProjectKnowledgeService } = await import("../dist/project-knowledge/service.js");
+    const svc = new ProjectKnowledgeService(proj);
+    const rel = (k) => svc.listArtifacts().filter((x) => x.kind === k).map((x) => x.path.replace(proj + "/", "")).sort().join();
+    check(rel("d71") === "input/b.d71,input/disk/a.d71", "input/disk/a.d71 and input/b.d71 register as kind d71", rel("d71"));
+    check(rel("g71") === "input/d.g71,input/disk/c.g71", "input/disk/c.g71 and input/d.g71 register as kind g71", rel("g71"));
+    check(svc.listArtifacts().filter((x) => x.kind === "d71" || x.kind === "g71").every((x) => x.role === "source-disk" && x.scope === "input") && existsSync(join(proj, "input", "b.d71")), "role source-disk, scope input, the loose image was not moved");
+    writeFileSync(join(proj, "loose.d71"), s2);
+    svc.sortLooseInputMedia();
+    check(existsSync(join(proj, "input", "disk", "loose.d71")) && !existsSync(join(proj, "loose.d71")), "a loose .d71 in the project root is routed to input/disk/");
+    const tools = await m.rpc("tools/list", {});
+    const byName = new Map((tools.result?.tools ?? []).map((t) => [t.name, t]));
+    for (const name of ["runtime_sandbox_run", "runtime_sandbox_start", "runtime_scene_reel"]) {
+      const en = byName.get(name)?.inputSchema?.properties?.drive_type?.enum;
+      check(Array.isArray(en) && ["1541", "1570", "1571", "1581"].every((b) => en.includes(b)), `${name}: drive_type takes 1541, 1570, 1571, 1581`, JSON.stringify(en));
+    }
+  } finally {
+    m.stop();
+  }
+}
+
+// ---- S6: the runtime doors, as far as they can be checked without the daemon --------------------
+head("S6  the 1570/1571 doors (no daemon: the mapping, the refusal text, the board that is kept)");
+{
+  const { refuseOneSided, openFittingDrive, explainBoardRefusal, doubleSidedKind, DRIVE_BOARDS } = await import("../dist/reel/drive-board.js");
+  check(DRIVE_BOARDS.join() === "1541,1570,1571,1581", "the boards C64RE knows: 1541, 1570, 1571, 1581", DRIVE_BOARDS.join());
+  check(doubleSidedKind(s2.subarray(0, 8), s2.length) === "D71" && doubleSidedKind(g71.subarray(0, 8), g71.length) === "G71"
+    && doubleSidedKind(new Uint8Array(8), 174848) === undefined && doubleSidedKind(new Uint8Array(8), 819200) === undefined, ".d71 sizes and the GCR-1571 signature are the double-sided media, a D64 and a D81 are not");
+  const refused = (board, path) => { try { refuseOneSided(board, path); return undefined; } catch (e) { return e.message; } };
+  const t71 = refused("1570", p2), t71g = refused("1570", p3);
+  check(/D71 does not fit a 1570/.test(t71 ?? "") && /1571/.test(t71) && /drive_type "1571"/.test(t71), "a D71 for a 1570 is refused, naming the 1571 as the way out", t71);
+  check(/G71 does not fit a 1570/.test(t71g ?? "") && /1571/.test(t71g), "a G71 for a 1570 is refused the same way", t71g);
+  check(refused("1571", p2) === undefined && refused(undefined, p2) === undefined && refused("1541", p2) === undefined && refused("1570", p1.replace("s1", "gone")) === undefined, "a 1571, no board and a 1541 pass the check; a file that is not there is the daemon's to answer");
+  check(refused("1570", write("plain.d64", new Uint8Array(174848))) === undefined && refused("1570", write("big.d81", new Uint8Array(819200))) === undefined, "a D64 or a D81 is not this check's business (the daemon says what fits)");
+  // the runtime's refusal as the daemon words it, through the fitting door
+  const calls = [];
+  const call = async (method, params) => { calls.push(`${method} ${JSON.stringify(params ?? {})}`); return {}; };
+  const refuseWith = (msg) => async () => { throw new Error(msg); };
+  {
+    let n = 0; const log = [];
+    await openFittingDrive(call, async () => { if (n++ === 0) throw new Error("a D71 does not fit a 1541: D71 media go into a 1571"); return "ok"; }, log);
+    check(calls.some((c) => c.startsWith("session/drive_type") && c.includes('"1571"')) && log.some((l) => /1571/.test(l)), "a D71 refused by the 1541 fits drive 8 with a 1571 and opens again", calls.join(" | "));
+  }
+  {
+    calls.length = 0;
+    let msg = "";
+    try { await openFittingDrive(call, refuseWith("a D71 does not fit a 1570: D71 media go into a 1571"), [], "1570"); } catch (e) { msg = e.message; }
+    check(/single-sided/.test(msg) && /1571/.test(msg) && calls.length === 0, "a 1570 that was asked for stays a 1570: the refusal carries the way out and no board was switched", `${msg} / ${calls.join()}`);
+  }
+  check(explainBoardRefusal(new Error("a G71 does not fit a 1570: G71 media go into a 1571")).message.includes('drive_type "1571"')
+    && explainBoardRefusal(new Error("something else")).message === "something else", "the explaining wrapper rewrites only the 1570 refusal");
+  const { bootSandbox } = await import("../dist/reel/session-boot.js");
+  const bootCalls = [];
+  let bootMsg = "";
+  try { await bootSandbox(async (method) => { bootCalls.push(method); return {}; }, { mediaPath: p2, driveType: "1570" }); } catch (e) { bootMsg = e.message; }
+  check(/1570/.test(bootMsg) && /1571/.test(bootMsg) && bootCalls.length === 0, "runtime_sandbox_run/_start with drive_type 1570 and a D71 refuses before a single call reaches the daemon", `${bootMsg} / ${bootCalls.join()}`);
+}
+
 console.log(`\n${fail === 0 ? "GREEN" : "RED"} smoke-924-d71: ${pass} pass, ${fail} fail${skipped ? `, ${skipped} SKIPPED (c1541 missing)` : ""}.`);
 process.exit(fail === 0 ? 0 : 1);

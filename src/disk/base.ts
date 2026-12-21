@@ -49,7 +49,7 @@ export interface DiskImage {
   getTrackCount(): number;
   /** Sectors on `track` — the image's own geometry, not a global table (Spec 921 D1). */
   sectorsPerTrack(track: number): number;
-  /** Tracks the sector allocation accounts for: the standard disk (35 on a 1541, 80 on a
+  /** Tracks the sector allocation accounts for: the standard disk (35 on a 1541, 70 on a 1571, 80 on a
    *  1581), not the extended tracks a protected image may add. */
   allocationTracks(): number;
   /** The sectors DOS itself claims on this image: header, BAM, directory. */

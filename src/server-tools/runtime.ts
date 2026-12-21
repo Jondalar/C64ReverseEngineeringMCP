@@ -13,6 +13,7 @@ import { isAbsolute, resolve as resolvePath } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { safeHandler } from "./safe-handler.js";
+import { explainBoardRefusal } from "../reel/drive-board.js";
 import type { ServerToolContext } from "./types.js";
 
 /**
@@ -806,7 +807,7 @@ export function registerRuntimeTools(server: McpServer, context: ServerToolConte
 
   server.tool(
     "runtime_media_mount",
-    "Mount a disk/cart image into a session's drive (no drive reset — like inserting media on real hardware; the running 1541 senses a disk is now present). Use to insert media before LOAD, or as STEP 2 of a hardware-style side-swap (after runtime_media_unmount + runtime_session_run); then runtime_session_run and runtime_type the RETURN to answer an \"Insert side N\" prompt. Not for removing media (use runtime_media_unmount). Inputs: session_id, path. Returns: mount result.",
+    "Mount a disk/cart image into a session's drive (no drive reset — like inserting media on real hardware; the running drive senses a disk is now present). The runtime picks the board from the image: a .d81 goes into a 1581, a .d71/.g71 into a 1571; a 1570 is single-sided and refuses a .d71/.g71 (the error names the 1571 as the way out). Use to insert media before LOAD, or as STEP 2 of a hardware-style side-swap (after runtime_media_unmount + runtime_session_run); then runtime_session_run and runtime_type the RETURN to answer an \"Insert side N\" prompt. Not for removing media (use runtime_media_unmount). Inputs: session_id, path. Returns: mount result.",
     {
       session_id: z.string(),
       slot: z.number().int().default(8).describe("Drive slot: 8 (primary) or 9"),
@@ -817,7 +818,7 @@ export function registerRuntimeTools(server: McpServer, context: ServerToolConte
       if (slot === 9) throw new Error("drive 9 not supported in v1 (drive8-only)");
       // Spec 744.4c slice 2b — one abstract media op against the shared session.
       const kind = path.toLowerCase().endsWith(".crt") ? "crt" : path.toLowerCase().endsWith(".prg") ? "prg" : "disk";
-      const result = await mediaIngress(session_id, { kind, path: resolveCallerMediaPath(path) });
+      const result = await mediaIngress(session_id, { kind, path: resolveCallerMediaPath(path) }).catch((e: unknown) => { throw explainBoardRefusal(e); });
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     }),
   );
@@ -879,7 +880,7 @@ export function registerRuntimeTools(server: McpServer, context: ServerToolConte
       if (slot === 9) throw new Error("drive 9 not supported in v1 (drive8-only)");
       // Spec 744.4c slice 2b — swap = ingest a new disk (the authority detaches the
       // old + attaches the new). Same single op + shape as mount.
-      const result = await mediaIngress(session_id, { kind: "disk", path: resolveCallerMediaPath(path) });
+      const result = await mediaIngress(session_id, { kind: "disk", path: resolveCallerMediaPath(path) }).catch((e: unknown) => { throw explainBoardRefusal(e); });
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     }),
   );

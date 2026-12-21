@@ -196,7 +196,7 @@ export function registerCostTools(server: McpServer, context: ServerToolContext)
       project_dir: PROJECT,
       trace_path: z.string().optional().describe("A finalized trace store (.duckdb) to evaluate. Absolute, or relative to the project. Give this OR a medium to record."),
       prg_path: z.string().optional().describe("A PRG to record: it is booted on a machine of this call's own, which is then ended. Absolute, or relative to the project."),
-      media_path: z.string().optional().describe("Any medium to record instead — .crt / .d64 / .g64 / .d81 / .c64re, identified by content."),
+      media_path: z.string().optional().describe("Any medium to record instead — .crt / .d64 / .g64 / .d71 / .g71 / .d81 / .c64re, identified by content."),
       frames: z.number().int().min(1).max(300).optional().describe("How many frames to record once the machine is warm (default 2). The window is yours; the capture records all of it and the query filters (doctrine rule 4)."),
       record_after_steps: z.number().int().min(0).optional().describe("Start recording only after this many steps — the load is rarely what you are measuring. Default 0 (from the moment the medium is in)."),
       domains: z.array(z.string()).optional().describe("Which channels to record. Default the C64's cpu and memory, which is what the arithmetic reads; add drive8-cpu to evaluate the drive's own 6502."),

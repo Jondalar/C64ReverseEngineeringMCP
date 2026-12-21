@@ -672,8 +672,9 @@ const openVersionQuestions = (svc) =>
     "the advice for an unmatched input PRG is scope input / role source-prg, not payload");
   const { suggestPatternFor } = await import(pathToFileURL(join(ROOT, "dist/project-knowledge/inventory-patterns.js")).href);
   check(suggestPatternFor(["input/x/a.d64"]).role === "source-disk" && suggestPatternFor(["input/x/a.crt"]).role === "source-cart"
-    && suggestPatternFor(["input/x/a.d81"]).role === undefined && suggestPatternFor(["analysis/x/a.prg"]).role === "payload",
-    "d64 -> source-disk, crt -> source-cart, d81 -> no role, and outside input/ the PRG suggestion is unchanged");
+    && suggestPatternFor(["input/x/a.d81"]).role === "source-disk" && suggestPatternFor(["input/x/a.d71"]).role === "source-disk"
+    && suggestPatternFor(["input/x/a.g71"]).role === "source-disk" && suggestPatternFor(["analysis/x/a.prg"]).role === "payload",
+    "d64, d81, d71 and g71 -> source-disk, crt -> source-cart, and outside input/ the PRG suggestion is unchanged");
 
   const r2 = await runProjectInventorySync(svc, proj);
   check(r2.registered === 0, "second sync registers 0", String(r2.registered));
