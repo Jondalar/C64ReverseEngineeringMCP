@@ -32,8 +32,8 @@ export class StreamsFrameSource implements FrameSource {
     const trouble = this.why();
     if (!s) return `the video stream of this device is not running here${trouble ? ` (${trouble})` : ""}`;
     const st = s.status();
-    return `the device's video stream has delivered no frame yet (ports ${st.ports.video}/${st.ports.audio}, ` +
-      `${st.receivedAnyVideo ? "datagrams arrived but no frame completed" : "no datagram arrived"}; ` +
+    return `the device's video stream has delivered no frame yet (listening on UDP ports ${st.ports.video} (video) / ${st.ports.audio} (audio), ` +
+      `${st.receivedAnyVideo ? "datagrams arrived but no frame completed" : "no UDP from the board reached this host"}; ` +
       `video ${st.streams.video.phase}${st.streams.video.failure ? `: ${st.streams.video.failure.message}` : ""})`;
   }
 }

@@ -13,9 +13,9 @@
 //   4  relay bytes: decoded back the way ws-client.ts / Live.tsx / audio-player.ts parse them;
 //      the palette is the emulator path's; the daemon's streaming.rs agrees when it is on disk
 //   5  screenshot answer shape (+ age, paused), frame_indices shape, no-frame error
-//   6  control: REST paths, a slow (ARP) start that does not block, timeout / refusal /
-//      unreachable reported as such, stop order, stop during start, re-arm after a reset,
-//      the plain HTTP caller against a local server
+//   6  control: stream/start|stop over the connection, a slow (ARP) start that does not block,
+//      timeout / refusal / unreachable reported as such, stop order, stop during start,
+//      re-arm after a reset
 //   7  loopback UDP on 127.0.0.1: datagrams in, relay messages out, source filter
 //   8  UI: WebAudioPlayer at the default rate builds exactly what it built at 44.1 kHz; at
 //      48,003.07 Hz it resamples from it; the worklet consumes at the ratio
@@ -23,7 +23,6 @@
 //   needs `npm run build:mcp`
 
 import { createSocket } from "node:dgram";
-import { createServer } from "node:http";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -406,27 +405,27 @@ section("5  screenshot: the daemon's answer shape, plus age and paused");
 }
 
 // ================================================================ 6 control
-section("6  control: REST start/stop, never blocking");
+section("6  control: stream/start and stream/stop over the connection, never blocking");
 {
   const calls = [];
-  const mkRest = (impl) => async (req) => { calls.push(req.path); return impl ? impl(req) : { status: 200, body: '{"errors":[]}' }; };
+  const rpcErr = (code, message) => Object.assign(new Error(message), { code });
+  const mkCall = (impl) => async (method, params) => { calls.push(`${method} ${JSON.stringify(params)}`); return impl ? impl(method, params) : {}; };
   const ports = () => ({ video: 40001, audio: 40002 });
   {
     calls.length = 0;
-    const ctl = new S.StreamController({ rest: mkRest(), receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: mkCall(), receiverHost: "10.0.0.5", ports });
     const tk = ctl.start();
     const r = await tk.settled;
-    check(calls.join() === "/v1/streams/video:start?ip=10.0.0.5:40001,/v1/streams/audio:start?ip=10.0.0.5:40002", "PUT video:start then audio:start with ip=<host:port>", calls.join());
-    check(decodeURIComponent(calls[0]).endsWith("ip=10.0.0.5:40001"), "the ip parameter is host:port");
+    check(calls.join("|") === 'stream/start {"kind":"video","ip":"10.0.0.5","port":40001}|stream/start {"kind":"audio","ip":"10.0.0.5","port":40002}', "stream/start video then audio with ip and port", calls.join("|"));
     check(r.video.phase === "running" && r.audio.phase === "running" && r.video.target === "10.0.0.5:40001", "both running");
     const st = await ctl.stop();
-    check(calls.slice(2).join() === "/v1/streams/audio:stop,/v1/streams/video:stop", "stop: audio first, then video");
+    check(calls.slice(2).join("|") === 'stream/stop {"kind":"audio"}|stream/stop {"kind":"video"}', "stop: audio first, then video", calls.slice(2).join("|"));
     check(st.video.phase === "idle" && st.audio.phase === "idle", "both idle after stop");
   }
   // slow (ARP) start does not block the caller
   {
     calls.length = 0;
-    const ctl = new S.StreamController({ rest: mkRest(async (req) => { if (req.path.startsWith("/v1/streams/video:start")) await sleep(600); return { status: 200, body: "" }; }), receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: mkCall(async (m, p) => { if (m === "stream/start" && p.kind === "video") await sleep(600); return {}; }), receiverHost: "10.0.0.5", ports });
     const t0 = Date.now();
     const tk = ctl.start();
     const dt = Date.now() - t0;
@@ -437,44 +436,44 @@ section("6  control: REST start/stop, never blocking");
     check(again === tk, "a second start while one is in flight is the same ticket");
     const r = await tk.settled;
     check(r.video.phase === "running" && r.audio.phase === "running", "settles to running");
-    eq(calls.filter((c) => c.includes("start")).length, 2, "and the in-flight start did not issue duplicates");
+    eq(calls.filter((c) => c.startsWith("stream/start")).length, 2, "and the in-flight start did not issue duplicates");
   }
   // timeout reported as such
   {
-    const ctl = new S.StreamController({ rest: () => new Promise(() => { /* never answers */ }), receiverHost: "10.0.0.5", ports, startTimeoutMs: 80 });
+    const ctl = new S.StreamController({ call: () => new Promise(() => { /* never answers */ }), receiverHost: "10.0.0.5", ports, startTimeoutMs: 80 });
     const r = await ctl.start().settled;
     check(r.video.phase === "failed" && r.video.failure.kind === "timeout" && /did not answer within 0\.1 s/.test(r.video.failure.message) && /ARPs/.test(r.video.failure.message), "a caller that never answers is a timeout, said so", r.video.failure?.message);
   }
   {
-    const ctl = new S.StreamController({ rest: async () => { const e = new Error("The operation timed out"); e.name = "TimeoutError"; throw e; }, receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: async () => { const e = new Error("The operation timed out"); e.name = "TimeoutError"; throw e; }, receiverHost: "10.0.0.5", ports });
     const r = await ctl.start().settled;
     eq(r.video.failure.kind, "timeout", "a TimeoutError from the transport is a timeout");
   }
   {
-    const ctl = new S.StreamController({ rest: async () => ({ status: 500, body: '{"errors":["Cannot find MAC"]}' }), receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: async () => { throw rpcErr(-32013, "stream/start: no MAC for 10.0.0.5"); }, receiverHost: "10.0.0.5", ports });
     const r = await ctl.start().settled;
-    check(r.video.failure.kind === "refused" && /HTTP 500/.test(r.video.failure.message) && /Cannot find MAC/.test(r.video.failure.message), "the device's refusal is passed through verbatim", r.video.failure?.message);
+    check(r.video.failure.kind === "refused" && /-32013/.test(r.video.failure.message) && /no MAC for 10\.0\.0\.5/.test(r.video.failure.message), "the device's refusal is passed through verbatim, with its code", r.video.failure?.message);
   }
   {
-    const ctl = new S.StreamController({ rest: async () => { throw new Error("connect ECONNREFUSED"); }, receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: async () => { throw new Error("the connection is closed"); }, receiverHost: "10.0.0.5", ports });
     const r = await ctl.start().settled;
-    check(r.video.failure.kind === "unreachable" && /ECONNREFUSED/.test(r.video.failure.message), "an unreachable device is reported as unreachable");
+    check(r.video.failure.kind === "unreachable" && /connection is closed/.test(r.video.failure.message), "a closed connection is reported as unreachable");
   }
   // stop during a start: the start must not mark the streams running afterwards
   {
     calls.length = 0;
-    const ctl = new S.StreamController({ rest: mkRest(async (req) => { if (req.path.includes("video:start")) await sleep(200); return { status: 200, body: "" }; }), receiverHost: "10.0.0.5", ports });
+    const ctl = new S.StreamController({ call: mkCall(async (m, p) => { if (m === "stream/start" && p.kind === "video") await sleep(200); return {}; }), receiverHost: "10.0.0.5", ports });
     const tk = ctl.start();
     await sleep(20);
     await ctl.stop();
     await tk.settled;
     check(ctl.status().video.phase === "idle" && ctl.status().audio.phase === "idle", "stop during a slow start leaves them idle");
-    check(!calls.includes("/v1/streams/audio:start?ip=10.0.0.5:40002"), "and the audio start behind it was never issued", calls.join());
+    check(!calls.some((c) => c.startsWith("stream/start") && c.includes('"audio"')), "and the audio start behind it was never issued", calls.join("|"));
   }
   // re-arm after a system reset
   {
     calls.length = 0; const restarts = [];
-    const ctl = new S.StreamController({ rest: mkRest(), receiverHost: "10.0.0.5", ports, onRestart: (n) => restarts.push(n) });
+    const ctl = new S.StreamController({ call: mkCall(), receiverHost: "10.0.0.5", ports, onRestart: (n) => restarts.push(n) });
     await ctl.rearm().settled;
     eq(calls.length, 0, "re-arm without a prior start does nothing");
     await ctl.start().settled;
@@ -486,26 +485,7 @@ section("6  control: REST start/stop, never blocking");
     await ctl.rearm().settled;
     eq(ctl.status().video.phase, "idle", "after a stop, re-arm does not resurrect the streams");
   }
-  // the plain HTTP caller against a local server
-  {
-    const seen = [];
-    let hang = false;
-    const srv = createServer((req, res) => { seen.push({ m: req.method, u: req.url, pw: req.headers["x-password"] }); if (hang) return; res.writeHead(req.url.includes("bad") ? 404 : 200, { "content-type": "application/json" }); res.end('{"errors":[]}'); });
-    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-    const base = `http://127.0.0.1:${srv.address().port}`;
-    const rest = S.httpRestCaller(base, { password: "sesame" });
-    const ok = await rest({ method: "PUT", path: "/v1/streams/video:start?ip=127.0.0.1%3A11000", timeoutMs: 2000 });
-    check(ok.status === 200 && seen[0].m === "PUT" && seen[0].u === "/v1/streams/video:start?ip=127.0.0.1%3A11000" && seen[0].pw === "sesame", "PUT with the path, the query and X-Password");
-    const nf = await rest({ method: "PUT", path: "/v1/streams/bad:start", timeoutMs: 2000 });
-    eq(nf.status, 404, "an HTTP error status is returned, not thrown");
-    hang = true;
-    const ctl = new S.StreamController({ rest, receiverHost: "127.0.0.1", ports, startTimeoutMs: 150 });
-    const t0 = Date.now();
-    const r = await ctl.start().settled;
-    check(r.video.failure?.kind === "timeout" && Date.now() - t0 < 1500, "a server that never answers: timeout, bounded", r.video.failure?.message);
-    srv.closeAllConnections?.(); await new Promise((r2) => srv.close(r2));
-    eq(await S.localAddressTowards("127.0.0.1"), "127.0.0.1", "localAddressTowards(loopback) is loopback (UDP connect sends nothing)");
-  }
+  eq(await S.localAddressTowards("127.0.0.1"), "127.0.0.1", "localAddressTowards(loopback) is loopback (UDP connect sends nothing)");
 }
 
 // ================================================================ 7 loopback UDP
@@ -516,7 +496,7 @@ section("7  loopback UDP on 127.0.0.1");
   const send = (port, buf) => new Promise((res, rej) => client.send(buf, port, "127.0.0.1", (e) => (e ? rej(e) : res())));
   const vid = [], aud = [], pausedEv = []; const calls = [];
   const streams = new S.C64UStreams({
-    rest: async (req) => { calls.push(req.path); return { status: 200, body: "" }; },
+    call: async (method, params) => { calls.push(`${method} ${params.kind}${params.ip ? ` ${params.ip}:${params.port}` : ""}`); return {}; },
     receiverHost: "127.0.0.1", deviceHost: "127.0.0.1", bindAddress: "127.0.0.1",
     relay: { video: (m) => vid.push(m), audio: (m) => aud.push(m), paused: (p) => pausedEv.push(p) },
     pausedAfterMs: 120,
@@ -525,7 +505,7 @@ section("7  loopback UDP on 127.0.0.1");
   const r = await tk.settled;
   const ports = streams.receiver.ports;
   check(ports.video > 0 && ports.audio > 0 && ports.video !== 4312 && ports.audio !== 4312, "free ports bound, never 4312", JSON.stringify(ports));
-  check(r.video.phase === "running" && calls[0] === `/v1/streams/video:start?ip=127.0.0.1:${ports.video}` && calls[1] === `/v1/streams/audio:start?ip=127.0.0.1:${ports.audio}`, "the device was told the ports the sockets are on", calls.join());
+  check(r.video.phase === "running" && calls[0] === `stream/start video 127.0.0.1:${ports.video}` && calls[1] === `stream/start audio 127.0.0.1:${ports.audio}`, "the device was told the ports the sockets are on", calls.join());
 
   const g = new Gen();
   for (const d of g.frame(1, 272)) await send(ports.video, d);
@@ -547,11 +527,11 @@ section("7  loopback UDP on 127.0.0.1");
   const st = streams.status();
   check(st.framesRelayed === 2 && st.audioBuffersRelayed === 3 && st.audioRateHz === 48003.07 && st.streams.video.phase === "running", "status() reports relayed counts, rate and stream phases");
   const stopped = await streams.stopStreams();
-  check(calls.slice(-2).join() === "/v1/streams/audio:stop,/v1/streams/video:stop" && stopped.video.phase === "idle" && streams.receiver.ports.video === null, "stopStreams: device told to stop, sockets closed");
+  check(calls.slice(-2).join() === "stream/stop audio,stream/stop video" && stopped.video.phase === "idle" && streams.receiver.ports.video === null, "stopStreams: device told to stop, sockets closed");
 
   // source filter: a datagram from anyone else is dropped and counted
   const vid2 = [];
-  const filtered = new S.C64UStreams({ rest: async () => ({ status: 200, body: "" }), receiverHost: "127.0.0.1", deviceHost: "127.0.0.9", bindAddress: "127.0.0.1", relay: { video: (m) => vid2.push(m), audio() {} } });
+  const filtered = new S.C64UStreams({ call: async () => ({}), receiverHost: "127.0.0.1", deviceHost: "127.0.0.9", bindAddress: "127.0.0.1", relay: { video: (m) => vid2.push(m), audio() {} } });
   await filtered.startStreams().settled;
   for (const d of new Gen().frame(1, 272)) await send(filtered.receiver.ports.video, d);
   check(await until(() => filtered.status().foreignDatagrams === 68), "datagrams from another sender are counted foreign", `${filtered.status().foreignDatagrams}`);
@@ -561,7 +541,7 @@ section("7  loopback UDP on 127.0.0.1");
   // a taken port is an error that names it
   const blocker = createSocket("udp4"); await new Promise((r2) => blocker.bind(0, "127.0.0.1", r2));
   const taken = blocker.address().port;
-  const clash = new S.C64UStreams({ rest: async () => ({ status: 200, body: "" }), receiverHost: "127.0.0.1", bindAddress: "127.0.0.1", videoPort: taken, relay: { video() {}, audio() {} } });
+  const clash = new S.C64UStreams({ call: async () => ({}), receiverHost: "127.0.0.1", bindAddress: "127.0.0.1", videoPort: taken, relay: { video() {}, audio() {} } });
   let err = null; try { await clash.startStreams().settled; } catch (e) { err = e; }
   check(err && new RegExp(`video stream: cannot bind 127.0.0.1:${taken}`).test(err.message), "a taken port rejects, naming it", err?.message);
   blocker.close(); client.close();

@@ -182,35 +182,31 @@ says so. `C64RE_RUNTIME_IDLE_EXIT` sets the seconds (`0` = never), and the
 `C64RE_RUNTIME_ENDPOINT` that C64RE did not start, is left alone.
 
 **A C64 Ultimate instead of the emulator.** The emulator is always the default. To drive a
-C64 Ultimate that runs the TRX64 core and the `trxmon` app, choose it: `runtime_backend`
-(list, probe, select, start_monitor) or `C64RE_RUNTIME_BACKEND=c64u:<host>` (`emulator` is
-the default and the other value). Nothing is chosen for you and nothing falls back to the
-emulator: a device that stops answering is an error naming it. Machines of your own
+C64 Ultimate that runs the TRX64 core, choose it by its address: `runtime_backend`
+(list, probe, select) with `host` (the token is optional: C64RE asks the device for it the
+first time and keeps it per board in its state directory, readable only by you; pass `token`
+only if the device already gave it out elsewhere — it is in `ui.token` in the core's folder on
+the device), or `C64RE_RUNTIME_BACKEND=c64u:<host>` (`emulator` is the default and the other value). Nothing is
+scanned for, nothing is chosen for you and nothing falls back to the emulator: a device that
+stops answering is an error naming it. Machines of your own
 (`runtime_sandbox_run`, `runtime_sandbox_start`, `runtime_scene_reel`, `c64re scenario run`) are always the emulator,
 and media reach the device only if the exact same bytes passed a run there with at least one
 `Then` check first. In the workbench the same choice is the runtime selector in the top bar
-(scan, **Start monitor** for a device that has the core but not the app, a REST password
-prompt kept in memory only).
+(host, port, token, optionally the stream host).
 
-A C64 Ultimate is served by a **bridge**, a process of its own: `c64re c64u-bridge --device
-<host>[:<restport>] [--port <p>]`. It holds the device's one app connection and its picture
-and sound, and speaks the same protocol the emulator's daemon does, so the workbench, the
-assistant and any other client use it side by side — the assistant and the person drive the
-same machine, as they do the emulator. Selecting a device starts the bridge by itself
-(detached, one per device — a second start finds the running one) and it ends itself after
-the same idle window as the emulator's daemon; started by hand it runs until you stop it.
-Every C64RE process on the machine shares one choice, kept in `~/.c64re/` (or
-`C64RE_STATE_DIR`): a switch made in the workbench is followed by the assistant and the
-other way round. The bridge listens on `127.0.0.1` only; the REST password is given to it on
-standard input (or `C64RE_C64U_PASSWORD` when you start it yourself), never as an argument.
-Its emulator-pass check looks in the project it was started for (`--project`, or the
-project the workbench moves it to).
+The process that selects a device **holds** it: the device serves one connection, which is
+that process's, together with its picture and sound. Every other C64RE process on the machine
+(another assistant session, the workbench) reads who holds it from `~/.c64re/`
+(or `C64RE_STATE_DIR`) and answers "held by <client> since <time>" without connecting. Every
+process shares one choice kept there: a switch made in the workbench is followed by the
+assistant and the other way round. When the holder ends, or the device ends its connection,
+the board reads "selected, not held" and only an explicit select holds it again. The
+emulator-pass check runs in the holder, in the project it selected the board with.
 
-The device sends its picture and sound over UDP to ports 11000 and 11001 of the machine
-running the bridge (`C64RE_C64U_VIDEO_PORT`, `C64RE_C64U_AUDIO_PORT`, and
-`C64RE_C64U_RECEIVER_HOST` for this machine's address). The app's RPC port (4312 on the
-device) has no password even when the device's REST has one, and it serves one connection:
-that connection is the bridge's, so nothing else needs it.
+The device sends its picture and sound over UDP to free ports of the holding machine
+(`C64RE_C64U_VIDEO_PORT`, `C64RE_C64U_AUDIO_PORT`, and
+`C64RE_C64U_STREAM_HOST` or `stream_host` for this machine's address when the automatic one
+is wrong). The device's runtime port (4312) serves one connection; the holder has it.
 
 Building it from source stays supported and needs the Rust toolchain and a C++ compiler:
 

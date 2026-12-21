@@ -5,11 +5,11 @@ import { KEEP_GROUPS, runDown, runStatus, type KeepGroup } from "./runtime/down.
 import { clearHold, readHold, holdMessage } from "./runtime/hold.js";
 
 const DOWN_HELP = [
-  "c64re down [--project <dir>] [--keep ui|bridge|sandbox|daemon]... [--json]",
+  "c64re down [--project <dir>] [--keep ui|sandbox|daemon]... [--json]",
   "",
-  "  Shuts C64RE down: the workbench UI, the C64 Ultimate bridges, the sandboxes and the runtime",
+  "  Shuts C64RE down: the workbench UI, the sandboxes and the runtime",
   "  daemon, in that order, each one only if its pid, start time and command line still match what it",
-  "  recorded. Then the runtime selection and the bridge registry are removed, and a hold is written:",
+  "  recorded. Then the runtime selection and the C64 Ultimate holder file are removed, and a hold is written:",
   "  nothing starts again by itself until `c64re up`, `c64re ui`, runtime_session_start or selecting a",
   "  C64 Ultimate. A process on a known port that C64RE did not start is named and never touched.",
   "  Exit code 0 only when nothing of C64RE is left.",

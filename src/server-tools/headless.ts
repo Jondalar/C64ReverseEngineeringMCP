@@ -611,11 +611,11 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
         : await activeIdentity();
       const dev = backendId.device;
       const backendLine = backendId.kind === "c64u" && dev
-        ? `Backend: ${backendId.label} — real hardware${dev.board ? `, board ${dev.board}` : ""}${dev.product ? `, ${dev.product}` : ""}` +
+        ? `Backend: ${backendId.label} — real hardware${dev.product ? `, ${dev.product}` : ""}${dev.core ? `, core ${dev.core}${dev.coreVersion ? ` ${dev.coreVersion}` : ""}` : ""}` +
           `${dev.firmwareVersion ? `, firmware ${dev.firmwareVersion}` : ""}${dev.trxmonVersion ? `, ${dev.trxmonVersion}` : ""}` +
-          `${dev.runtimeVersion ? ` (${dev.runtimeVersion})` : ""}; REST :${dev.restPort}, app :${dev.rpcPort ?? "?"}` +
-          `${backendId.endpoint ? `; through the C64U bridge at ${backendId.endpoint}` : ""}` +
-          `${dev.capabilityGaps.length ? `; routed here but not served by this trxmon: ${dev.capabilityGaps.join(", ")}` : ""}`
+          `${dev.runtimeVersion ? ` (${dev.runtimeVersion})` : ""}; runtime port :${dev.rpcPort ?? "?"}` +
+          `${dev.client ? `, held by this process as ${dev.client}` : ""}` +
+          `${dev.capabilityGaps.length ? `; expected by C64RE, not served by this device: ${dev.capabilityGaps.join(", ")}` : ""}`
         : `Backend: ${backendId.label}${backendId.endpoint ? ` at ${backendId.endpoint}` : ""}${backendId.version ? `, build ${backendId.version}` : ""}`;
       // Spec 863 — which C64 it is, and whether that is the one the project remembers.
       const { describeMachine, machineIdentity } = await import("../runtime/machine-model.js");
@@ -658,17 +658,20 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
         projectLine = `Project: this sandbox is bound to ${sb.projectDir} (purpose: ${sb.purpose}) — its captures go to that project's trace root; the daemon's own scratch is not the project`;
       } else if (!here) {
         projectLine = "Project: not checked — no project resolved for this call";
+      } else if (backendId.kind === "c64u") {
+        // The board has no project of its own: the emulator-pass gate runs in the process that holds it, and looks in the project that process selected it with.
+        const { heldBackend } = await import("../runtime/backend.js");
+        const bound = heldBackend()?.project;
+        projectLine = !bound ? "Project: the board's emulator-pass gate runs in the process that holds it (not this one)"
+          : bound === here ? `Project: ${bound} (the emulator-pass gate looks here)`
+          : `Project: projectMismatch — the emulator-pass gate looks in ${bound}, not in this one (${here}): media and PRGs reach the device only with a green run recorded THERE. Select the board again from this project to move it.`;
       } else {
         try {
           const r = await runtimeDaemon.call<{ same: boolean; current: string | null; requested: string }>(
             "project/set", { path: here, dry_run: true }, 5000);
           projectLine = r.same
             ? `Project: ${r.current} (the runtime serves this project)`
-            : backendId.kind === "c64u"
-              ? `Project: projectMismatch — the C64U bridge is bound to ${r.current ?? "no project"}, not this one (${r.requested}). ` +
-                `Its emulator-pass gate looks THERE: media and PRGs reach the device only with a green run recorded in that project. ` +
-                `Moving it is the workbench's project requester (project/set), not a tool.`
-              : `Project: projectMismatch — the runtime serves ${r.current ?? "no project"}, not this one (${r.requested}). ` +
+            : `Project: projectMismatch — the runtime serves ${r.current ?? "no project"}, not this one (${r.requested}). ` +
               `Its media pickers and relative paths resolve THERE. Moving it ends the human's session; ` +
               `that is decided in the workbench UI's requester, not by a tool.`;
         } catch (e) {
@@ -693,7 +696,7 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
         `Drive 8: ${render(drive, "unavailable")}`,
         `Cartridge: ${render(cart, "none inserted")}`,
         // Spec 886 D3 — when the runtime will end itself, so nothing is lost by surprise.
-        sb ? `Ends: by ${sb.deadline} at the latest, sooner on runtime_sandbox_end, on its idle limit, or when this MCP process dies` : describeIdleExit(st.idleExit, Date.now(), backendId.kind === "c64u" ? "bridge" : "runtime"),
+        sb ? `Ends: by ${sb.deadline} at the latest, sooner on runtime_sandbox_end, on its idle limit, or when this MCP process dies` : describeIdleExit(st.idleExit, Date.now(), "runtime"),
       ].join("\n") }] };
     },
 ));
@@ -759,13 +762,14 @@ export function registerHeadlessTools(server: McpServer, context: ServerToolCont
       // process cwd (which is how one relative prg_path could reach two different files).
       const mcpProject = resolveHeadlessProjectDir(context, { projectDir: project_dir, fileHint: prg_path });
       const absPrg = resolve(mcpProject, prg_path);
-      const r = await runtimeDaemon.loadPrg<{ loadAddress: number; endAddress: number; bytesLoaded: number }>(session_id, absPrg, addr);
+      const r = await runtimeDaemon.loadPrg<{ loadAddress: number; endAddress: number; bytesLoaded: number; reset?: boolean }>(session_id, absPrg, addr);
       return { content: [{ type: "text" as const, text: [
         `PRG loaded into RAM (Runtime Daemon).`,
         `Path: ${absPrg}`,
         `Load address: ${formatHexWord(r.loadAddress)}`,
         `End address: ${formatHexWord(r.endAddress)}`,
         `Bytes: ${r.bytesLoaded}`,
+        ...(r.reset ? [`The machine was RESET first: the device resets before it places a PRG (it cannot poke into a running machine), so what was in RAM is gone.`] : []),
       ].join("\n") }] };
     },
 ));

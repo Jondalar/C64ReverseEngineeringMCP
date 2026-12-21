@@ -398,16 +398,15 @@ if (process.env.C64RE_E2E_LONG === "1") {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 head("S7  doors: the C64 Ultimate refusal, and a store read while the device is selected");
 {
-  const { startFakeUltimate } = await import("./lib/fake-ultimate.mjs");
-  const { reapBridges } = await import("./lib/bridge-harness.mjs");
-  const sim = await startFakeUltimate({ capabilities: "object", trxmonRunning: true });
+  const { startFakeTrx64u } = await import("./lib/fake-trx64u.mjs");
+  const sim = await startFakeTrx64u();
   const state7 = join(H.dir, "state7");
   mkdirSync(state7, { recursive: true });
   const proj7 = await H.project("s7");
   // its own state directory: the C64U selection is ONE per machine and every C64RE process of a state dir follows it
-  const m7 = await H.mcp(proj7, { env: { C64RE_STATE_DIR: state7 } });
+  const m7 = await H.mcp(proj7, { env: { C64RE_STATE_DIR: state7, C64RE_C64U_VIDEO_PORT: "0", C64RE_C64U_AUDIO_PORT: "0" } });
   try {
-    const sel = await m7.call("runtime_backend", { action: "select", backend: "c64u", host: `127.0.0.1:${sim.restPort}` });
+    const sel = await m7.call("runtime_backend", { action: "select", backend: "c64u", host: "127.0.0.1", rpc_port: sim.port });
     check(/Selected: C64 Ultimate/.test(sel), "a (fake) C64 Ultimate is the selected backend", sel.slice(0, 160));
     const refused = await m7.call("runtime_trace_start", { session_id: "shared", hypothesis: "$C000 is written by the loader at $0810 I read", domains: ["c64-cpu"] });
     check(/trace\/start_domains/.test(refused) && /runtime_sandbox_start/.test(refused), "a live trace on the device is refused, and the refusal names runtime_sandbox_start", refused.slice(0, 400));
@@ -425,16 +424,15 @@ head("S7  doors: the C64 Ultimate refusal, and a store read while the device is 
     const fin = await m7.call("runtime_trace_finalize", { session_id: id7 });
     check(/Trace finalized/.test(fin), "…and finalizes", fin.slice(0, 160));
     const store = /Store \(duckdb_path\): (\S+)/.exec(fin)?.[1];
-    const rpcBefore = sim.rpcLog.length;
+    const rpcBefore = sim.calls.length;
     const info = await m7.call("trace_store_info", { path: store });
     check(!/^# [Tt]ool [Ee]rror/.test(info) && /tables:/.test(info), "trace_store_* read a store file while the device is selected (served by an emulator reader, not refused)", info.slice(0, 200));
     const slice = await m7.call("trace_store_top_pcs", { path: store, cpu: "c64", limit: 3, hypothesis: "$0810 INC $C000 in the idle loop (read in the listing the test built)" });
     check(/top 3 PCs/.test(slice), "…the other readers likewise", slice.slice(0, 120));
-    check(sim.rpcLog.slice(rpcBefore).every((r) => !/^trace\//.test(r.method)), "the device was never asked to read it", JSON.stringify(sim.rpcLog.slice(rpcBefore).map((r) => r.method)));
+    check(sim.calls.slice(rpcBefore).every((r) => !/^trace\//.test(r.method)), "the device was never asked to read it", JSON.stringify(sim.calls.slice(rpcBefore).map((r) => r.method)));
     await m7.call("runtime_sandbox_end", { session_id: id7, outcome: "reached", summary: "S7 done" });
   } finally {
     try { await m7.call("runtime_backend", { action: "select", backend: "emulator" }); } catch { /* ending anyway */ }
-    await reapBridges(state7);
     await sim.close();
   }
 }

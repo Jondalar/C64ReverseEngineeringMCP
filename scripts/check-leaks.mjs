@@ -19,7 +19,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = (p) => import(pathToFileURL(join(ROOT, "dist", p)).href);
 const { platformProc } = await dist("runtime/platform-proc.js");
 const { checkLedger, unregisterProcess } = await dist("runtime/process-ledger.js");
-const { stateDir } = await dist("runtime/c64u-bridge/state.js");
+const { stateDir } = await dist("runtime/state-dir.js");
 
 const baselineFile = join(stateDir(), "leak-baseline.json");
 // this checkout's own processes: another session's daemon or sandbox on the machine is not this gate's leak

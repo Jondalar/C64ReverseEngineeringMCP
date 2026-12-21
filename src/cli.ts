@@ -62,15 +62,11 @@ if (argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
     "  c64re ui --project <dir>     run the workbench: knowledge API + UI on :4310,",
     "                               and the runtime on :4312 unless one already answers",
     "  c64re down [--project <dir>] [--keep <kind>]",
-    "                               shut C64RE down: the UI, the C64U bridges, the sandboxes and the runtime,",
+    "                               shut C64RE down: the UI, the sandboxes and the runtime, let go of a C64 Ultimate,",
     "                               each one recorded in the process ledger; nothing starts again by itself",
     "  c64re up [--project <dir>]   clear the hold `down` wrote and start the runtime",
     "  c64re status                 what C64RE has running, the selection and the hold",
     "  c64re runtime install        fetch the TRX64 runtime daemon for this machine",
-    "  c64re c64u-bridge --device <host>[:<restport>] [--port <p>]",
-    "                               the C64 Ultimate as a daemon of its own: one process per device that",
-    "                               holds the device's connection and speaks the runtime wire protocol to",
-    "                               the MCP server, the workbench and any other client (--help for more)",
     "  c64re graph <verb>           query a project's knowledge graph",
     "  c64re scenario run <files>   run .feature scenarios on private machines and",
     "                               decide their Then lines (exit 1 on a failure)",
@@ -151,15 +147,6 @@ if (argv[0] === "graph") {
     else await mod.runStatusCli(argv.slice(1));
   }).catch((error: unknown) => {
     console.error(`[c64re ${argv[0]}] ${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = 1;
-  });
-} else if (argv[0] === "c64u-bridge") {
-  // Spec 889 §11: the C64 Ultimate facade as a daemon of its own. Runs in the foreground until stopped
-  // (C64RE starts it detached when a C64 Ultimate is selected).
-  await import("./runtime/c64u-bridge/cli.js").then(async (mod) => {
-    await mod.runC64uBridgeCli(argv.slice(1));
-  }).catch((error: unknown) => {
-    console.error(`[c64re c64u-bridge] ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
   });
 } else if (argv[0] === "runtime" && argv[1] === "install") {

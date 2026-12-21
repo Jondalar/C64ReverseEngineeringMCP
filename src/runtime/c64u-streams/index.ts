@@ -1,8 +1,8 @@
 // Spec 889 §4c — picture and sound from a C64 Ultimate, as the binary frames the UI plays.
 //
-// The C64U bridge's backend creates ONE `C64UStreams` per device and calls:
+// The C64U backend (the process that holds the board) creates ONE `C64UStreams` and calls:
 //
-//   const streams = new C64UStreams({ rest, receiverHost, deviceHost, relay });
+//   const streams = new C64UStreams({ call, receiverHost, deviceHost, relay });
 //   streams.startStreams()          // select: opens the UDP sockets, asks the device to send; returns a ticket AT ONCE
 //   streams.rearm()                 // after a system reset (it clears the stream enable)
 //   streams.screenshot()            // session/screenshot answer shape + ageMs/paused
@@ -19,7 +19,7 @@ import { createSocket } from "node:dgram";
 import { AUDIO_RATE_HZ } from "./wire.js";
 import { StreamReceiver, type ReceiverStatus } from "./receiver.js";
 import {
-  StreamController, type RestCaller, type StartTicket, type StreamName, type StreamState,
+  StreamController, type StreamCaller, type StartTicket, type StreamName, type StreamState,
 } from "./control.js";
 import { buildAudioMessage, buildVicFrameMessage } from "./relay.js";
 import { streamFrameIndices, streamScreenshot, type FrameIndicesAnswer, type ScreenshotAnswer } from "./screenshot.js";
@@ -41,9 +41,9 @@ export interface StreamRelaySink {
 }
 
 export interface C64UStreamsOptions {
-  /** The device's REST, injected (the backend owns host + password). */
-  readonly rest: RestCaller;
-  /** This host's address as the device reaches it: the unicast destination in `ip=`. See `localAddressTowards`. */
+  /** `stream/start` / `stream/stop` over the held connection, injected by the backend. */
+  readonly call: StreamCaller;
+  /** This host's address as the device reaches it: `ip` of stream/start. */
   readonly receiverHost: string;
   /** Only datagrams from this sender count. Strongly advised: a second Ultimate on the segment is otherwise interleaved. */
   readonly deviceHost?: string;
@@ -89,7 +89,7 @@ export class C64UStreams {
       onPausedChange: (p) => o.relay.paused?.(p),
     });
     this.ctl = new StreamController({
-      rest: o.rest,
+      call: o.call,
       receiverHost: o.receiverHost,
       ports: () => {
         const p = this.rx.ports;

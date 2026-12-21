@@ -1,26 +1,26 @@
 #!/usr/bin/env node
-// Spec 889 §4b — a green emulator run is recorded, and the C64 Ultimate gate reads it.
+// Spec 923 (889 §4b) — a green emulator run is recorded, and the C64 Ultimate gate reads it.
 //
 // The recording is done by the two runners on a PRIVATE emulator machine — `c64re scenario
 // run` and `runtime_sandbox_run` with a Then — so proving it needs a machine. This script
 // runs both for real (every machine a child of its run, on its own port), then hands the
-// same bytes to the C64U backend against the fake Ultimate (127.0.0.1 only) and shows the
+// same bytes to the C64U backend against the fake trx64u (127.0.0.1 only) and shows the
 // gate open for exactly those bytes. SKIPS LOUDLY when there is no runtime binary — a gate
 // that quietly checks nothing is worse than one that is missing.
 //
 //   1  scenario run PASS  → knowledge/emulator-passes.json holds the PRG's sha256
 //   2  a run with a failing Then, and a run with no Then → record nothing
 //   3  runtime_sandbox_run with a Then that holds → a pass; the answer says so
-//   4  the C64U bridge: refused before, allowed after, refused again for a changed byte
+//   4  the holder's gate: allowed for the recorded bytes, refused (nothing uploaded) for a build that never ran
 //
-// Exit 0 = pass, 1 = fail, 0 with SKIPPED when there is no daemon.   npm run e2e:889-pass
+// Exit 0 = pass, 1 = fail, 0 with SKIPPED when there is no daemon.   npm run e2e:923-pass
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startFakeUltimate } from "./lib/fake-ultimate.mjs";
+import { startFakeTrx64u } from "./lib/fake-trx64u.mjs";
 import { testTmpDir } from "./lib/neutral-tmp.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,7 +29,7 @@ if (!existsSync(cli)) { console.error("dist/cli.js missing — run `npm run buil
 const { resolveDaemonSpawn } = await import(pathToFileURL(join(ROOT, "dist/runtime/resolve-daemon-spawn.js")).href);
 const plan = resolveDaemonSpawn({ repoRoot: ROOT, projectDir: tmpdir(), port: "0" });
 if (plan.mode === "none") {
-  console.log("Spec 889 §4b — pass recording\n\n  SKIPPED — no runtime daemon binary. Build it in the sibling checkout or set C64RE_TRX64_BIN,\n  then re-run. The live half asserts that a green scenario run and a green runtime_sandbox_run\n  record the medium's sha256, and that the C64U gate then opens for those bytes.");
+  console.log("Spec 923 — pass recording\n\n  SKIPPED — no runtime daemon binary. Build it in the sibling checkout or set C64RE_TRX64_BIN,\n  then re-run. The live half asserts that a green scenario run and a green runtime_sandbox_run\n  record the medium's sha256, and that the C64U gate then opens for those bytes.");
   process.exit(0);
 }
 
@@ -38,7 +38,7 @@ const check = (c, m, d = "") => { c ? pass++ : fail++; console.log(`  ${c ? "PAS
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 const dir = testTmpDir("c64re-889p-");
-// the machine-wide state (shared runtime selection, bridge registry) lives in this run's directory
+// the machine-wide state (shared runtime selection, holder file) lives in this run's directory
 process.env.C64RE_STATE_DIR = join(dir, "state");
 const { ProjectKnowledgeService } = await import(pathToFileURL(join(ROOT, "dist/project-knowledge/service.js")).href);
 new ProjectKnowledgeService(dir).initProject({ name: "889p" });
@@ -67,7 +67,7 @@ writeFileSync(join(dir, "scenarios", "prose.feature"), [
   "Feature: the byte", "  Scenario: nothing decidable", '    Given the disk "../input/two.prg"', "    When I wait 20 frames", "    Then it feels right",
 ].join("\n"));
 
-console.log("Spec 889 §4b — a green run is recorded; the gate reads it\n");
+console.log("Spec 923 — a green run is recorded; the gate reads it\n");
 const env = { ...process.env, C64RE_PROJECT_DIR: dir, C64RE_RUNTIME_AUTOSTART: "0" };
 const run = (feature) => spawnSync(process.execPath, [cli, "scenario", "run", join(dir, "scenarios", feature), "--project", dir], { cwd: dir, env, encoding: "utf8", timeout: 300_000 });
 
@@ -105,20 +105,22 @@ try {
 
   // the gate, end to end, against the fake Ultimate
   const be = await import(pathToFileURL(join(ROOT, "dist/runtime/backend.js")).href);
-  const sim = await startFakeUltimate({});
+  const sim = await startFakeTrx64u({});
+  process.env.C64RE_C64U_VIDEO_PORT = "0"; process.env.C64RE_C64U_AUDIO_PORT = "0";
   const third = Buffer.from([...stub, ...code, 0xea, 0xea]);
   const thirdPath = join(dir, "input", "three.prg");
   writeFileSync(thirdPath, third);
   try {
-    await be.selectBackend({ kind: "c64u", host: "127.0.0.1", restPort: sim.restPort }, { projectDir: dir });
+    await be.selectBackend({ kind: "c64u", host: "127.0.0.1", rpcPort: sim.port }, { projectDir: dir });
     const lp = await be.runtimeDaemon.call("session/load_prg", { session_id: "shared", prg_path: prgPath });
-    check(lp.bytesLoaded === PRG.length - 2 && sim.requests.some((q) => q.path === "/v1/runners:load_prg" && q.bodySha === sha(PRG)), "4a the PRG a green scenario recorded goes to the device");
+    const uploaded = () => sim.callsOf("upload/begin").map((c) => c.params.sha256);
+    check(lp.reset === true && uploaded().includes(sha(PRG)) && sim.callsOf("session/load_prg").length === 1, "4a the PRG a green scenario recorded goes to the device (upload, then load_prg)");
     const lp2 = await be.runtimeDaemon.call("session/load_prg", { session_id: "shared", prg_path: otherPath });
-    check(lp2.bytesLoaded === other.length - 2, "4b …so does the one the green sandbox run recorded");
+    check(lp2.reset === true && uploaded().includes(sha(other)), "4b …so does the one the green sandbox run recorded");
     let refused;
     try { await be.runtimeDaemon.call("session/load_prg", { session_id: "shared", prg_path: thirdPath }); } catch (e) { refused = e.message; }
     check(/three\.prg \(sha256 [0-9a-f]{8}…\) has no green emulator run in this project/.test(refused ?? ""), "4c a build that never ran in the emulator is refused", refused?.slice(0, 80));
-    check(!sim.requests.some((q) => q.bodySha === sha(third)), "…and its bytes never left");
+    check(!uploaded().includes(sha(third)) && sim.callsOf("session/load_prg").length === 2, "…and its bytes never left (no upload/begin for them)");
   } finally {
     await be.selectBackend({ kind: "emulator" });
     await sim.close();
@@ -126,9 +128,8 @@ try {
 } catch (e) {
   check(false, "harness", e.stack ?? e.message);
 } finally {
-  try { const { reapBridges } = await import(pathToFileURL(join(ROOT, "scripts/lib/bridge-harness.mjs")).href); await reapBridges(join(dir, "state")); } catch { /* none */ }
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log(`\n${fail === 0 ? "GREEN" : "RED"}  Spec 889 pass recording: ${pass} pass, ${fail} fail.`);
+console.log(`\n${fail === 0 ? "GREEN" : "RED"}  Spec 923 pass recording: ${pass} pass, ${fail} fail.`);
 process.exit(fail === 0 ? 0 : 1);

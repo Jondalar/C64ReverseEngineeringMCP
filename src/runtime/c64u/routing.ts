@@ -1,13 +1,12 @@
-// Spec 889 §5 — what the C64U backend does with each method name the tools call.
+// Spec 923 D4 — what the C64U backend does with each method name the tools call.
 //
-// Three answers and nothing else: the app serves it (RPC pass-through, the daemon's own
-// params and shapes — trxmon speaks the TRX64 wire 1:1), the Ultimate's REST API serves it
-// (the backend maps params and answers), or it is refused BY NAME with the reason and the way
-// out. There is no fourth answer: an unlisted method is a refusal, never a guess and never a
-// quiet send.
+// One rule, three answers and nothing else: a method in the device's `ping` capabilities goes over the
+// connection (the daemon's own params and shapes — trx64u speaks the TRX64 wire); a host-side method is
+// answered here (it concerns files of THIS machine, or the picture this process receives); everything
+// else is refused BY NAME with the reason and the way out. An unlisted method is never guessed at and
+// never quietly sent.
 
-/** Exact method names the app serves (§5, board-tested 2026-10-04/06). `mark/*`, `transport/*`
- *  are passed by prefix; this list is what the capability check compares against `ping`. */
+/** The debug methods C64RE expects an app to serve; what `ping` leaves out of this list is reported as a capability gap. */
 export const APP_RPC_METHODS: readonly string[] = [
   "ping",
   "session/create", "session/list", "session/close", "session/state", "session/run", "session/read_memory",
@@ -21,40 +20,32 @@ export const APP_RPC_METHODS: readonly string[] = [
   "runtime/reverse_step", "runtime/who_wrote", "runtime/crash_triage", "runtime/set_reverse_depth",
 ];
 
-/** Notifications the app sends (§5). */
+/** Notifications the device sends. */
 export const APP_NOTIFICATIONS: readonly string[] = [
   "debug/running", "debug/paused", "debug/stopped", "debug/breakpoint_hit", "debug/observer_hit",
 ];
 
-const APP_PREFIXES = ["mark/", "transport/"] as const;
-
-/** Methods the backend answers itself over the Ultimate's REST API. */
-export const REST_METHODS: readonly string[] = [
-  "session/type", "session/joystick_set", "session/joystick_clear",
-  "session/key_down", "session/key_up", "session/release_keys",
+/** Methods this host answers itself: files of this machine, and the picture/sound this process receives. */
+export const HOST_METHODS: readonly string[] = [
   "media/list_paths", "media/browse", "media/recent",
-  "session/load_prg", "runtime/run_prg",
-  "media/open", "media/mount", "media/ingress", "media/unmount",
-  "session/drive_status", "session/drive_power", "session/drive_reset",
-  "session/reset", "session/power",
   "session/screenshot", "session/frame_indices",
   "audio/start", "audio/stop",
 ];
 
-/** `api/call` verbs the backend can express on the app (the rest are refused by name). */
+/** `api/call` verbs the backend can express on the device (the rest are refused by name). */
 export const API_CALL_VERBS: readonly string[] = ["monitorRegisters", "monitorMemory", "stepInto", "status"];
 
 export type Route =
   | { kind: "rpc" }
-  | { kind: "rest" }
+  | { kind: "host" }
   | { kind: "api" }
   | { kind: "refuse"; reason: string; wayOut: string };
+
+const startsWithAny = (m: string, prefixes: readonly string[]) => prefixes.some((p) => m.startsWith(p));
 
 const SANDBOX_WAY_OUT = "use a machine of your own (runtime_sandbox_start for an interactive session, runtime_sandbox_run for one call, runtime_scene_reel, `c64re scenario run`), which is always the emulator";
 
 interface RefusalRule { match: (m: string) => boolean; reason: string; wayOut: string }
-
-const startsWithAny = (m: string, prefixes: readonly string[]) => prefixes.some((p) => m.startsWith(p));
 
 /** Ordered: the first rule that matches names the refusal. */
 const REFUSALS: readonly RefusalRule[] = [
@@ -113,17 +104,17 @@ const REFUSALS: readonly RefusalRule[] = [
   },
   {
     match: (m) => m === "media/persist" || m === "media/swap",
-    reason: "a disk mounted from C64RE is an upload into the device's own temporary file; the device offers no route that hands the changed image back or swaps in place",
+    reason: "a disk mounted on the device is an uploaded file of the device's own; it serves no download method that hands the changed image back and none that swaps in place",
     wayOut: "mount again with media/mount; to keep a disk's writes, work the disk on the emulator",
   },
   {
     match: (m) => m === "session/cart_status",
-    reason: "the Ultimate's REST API has no cartridge status",
+    reason: "the device serves no cartridge status method",
     wayOut: "the monitor's `cart` verb: runtime_monitor command \"cart\"",
   },
   {
     match: (m) => startsWithAny(m, ["session/pot_", "session/input_"]),
-    reason: "pot/paddle events are not mapped on the C64 Ultimate (its machine:input has keyboard, joystick, mouse)",
+    reason: "the device serves no pot/paddle events (keyboard and joystick only)",
     wayOut: "session/key_down|key_up press single keys, session/type types text, session/joystick_set drives a joystick",
   },
   {
@@ -148,27 +139,48 @@ const REFUSALS: readonly RefusalRule[] = [
   },
 ];
 
-/** Classify a method name. `served` is the device's own capability list when its ping carried
- *  one: a routed app method it does not list is refused by name (§2). */
-export function routeOf(method: string, served?: ReadonlySet<string>): Route {
+/** What the device does not serve YET, by name: a build that does not list it says so in these words. */
+const NOT_LISTED: ReadonlyArray<{ match: (m: string) => boolean; reason: string; wayOut: string }> = [
+  {
+    match: (m) => startsWithAny(m, ["session/type", "session/key_", "session/release_keys", "session/joystick_"]),
+    reason: "this build does not serve input yet (its ping capabilities do not list it)",
+    wayOut: "update the core on the device; runtime_monitor speaks the device's own monitor verbs meanwhile, and a sandbox (runtime_sandbox_start) types on a machine of your own",
+  },
+  {
+    match: (m) => startsWithAny(m, ["media/", "runtime/run_prg", "session/load_prg"]),
+    reason: "this build does not serve media and programs yet (its ping capabilities do not list it)",
+    wayOut: "update the core on the device",
+  },
+  {
+    match: (m) => startsWithAny(m, ["session/drive_", "session/reset", "session/power"]),
+    reason: "this build does not serve drives and machine control yet (its ping capabilities do not list it)",
+    wayOut: "update the core on the device",
+  },
+];
+
+/**
+ * Classify a method name. `served` is the device's own capability list from its `ping`: a method on
+ * it goes to the device. (Spec 923 D4: that list is the routing table; nothing is routed by C64RE's
+ * idea of what a device ought to serve.)
+ */
+export function routeOf(method: string, served: ReadonlySet<string>): Route {
   if (method === "api/call") return { kind: "api" };
-  if (REST_METHODS.includes(method)) return { kind: "rest" };
-  const isApp = APP_RPC_METHODS.includes(method) || startsWithAny(method, APP_PREFIXES);
-  if (isApp) {
-    if (served && !served.has(method)) {
-      return {
-        kind: "refuse",
-        reason: `this trxmon build does not serve it (its ping capabilities do not list it)`,
-        wayOut: "update trxmon on the device, or use runtime_monitor for the same thing as a monitor verb",
-      };
-    }
-    return { kind: "rpc" };
-  }
+  if (HOST_METHODS.includes(method)) return { kind: "host" };
+  if (served.has(method)) return { kind: "rpc" };
   const rule = REFUSALS.find((r) => r.match(method));
   if (rule) return { kind: "refuse", reason: rule.reason, wayOut: rule.wayOut };
+  const nl = NOT_LISTED.find((r) => r.match(method));
+  if (nl) return { kind: "refuse", reason: nl.reason, wayOut: nl.wayOut };
+  if (APP_RPC_METHODS.includes(method) || startsWithAny(method, ["mark/", "transport/"])) {
+    return {
+      kind: "refuse",
+      reason: "this build does not serve it (its ping capabilities do not list it)",
+      wayOut: "update the core on the device, or use runtime_monitor for the same thing as a monitor verb",
+    };
+  }
   return {
     kind: "refuse",
-    reason: "not routed to a C64 Ultimate by this backend (it is neither a method the app serves nor one the Ultimate's REST API maps)",
+    reason: "not routed to a C64 Ultimate by this backend (the device does not list it and it is not a host-side method)",
     wayOut: SANDBOX_WAY_OUT,
   };
 }

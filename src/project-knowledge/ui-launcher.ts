@@ -73,7 +73,7 @@ function launcherScript(projectDir: string, repoDir: string, packaged: boolean):
 #   start     start the workspace in the background (HTTP :4310 + WS :4312)
 #   restart   stop + start again (rebuilds the backend; picks up code changes)
 #   --open    (start/restart) wait for :4310, then open it in the browser
-#   stop      \`c64re down\`: ends the UI, the C64U bridges, the sandboxes and the runtime that
+#   stop      \`c64re down\`: ends the UI, the sandboxes and the runtime that
 #             C64RE started, and keeps them down until the next start (no kill by port)
 #   status    show whether the two ports are up
 #   build-ui  rebuild the frontend bundle (ui/dist) — separate from the backend
@@ -198,7 +198,7 @@ function powershellLauncherScript(projectDir: string, repoDir: string, packaged:
 
     start     start the workspace in the background (HTTP :4310 + WS :4312),
               wait for the port, then open the browser
-    stop      c64re down: ends the UI, the C64U bridges, the sandboxes and the runtime C64RE
+    stop      c64re down: ends the UI, the sandboxes and the runtime C64RE
               started and keeps them down until the next start (no kill by port)
     restart   stop + start (rebuilds the backend; picks up code changes)
     status    show whether the two ports are up, and who owns them

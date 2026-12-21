@@ -1,27 +1,25 @@
-// Spec 889 §2 / §4 / §11 — the workbench's door to the runtime backend.
+// Spec 923 D7 — the workbench's door to the runtime backend.
 //
-// The browser reaches the runtime DIRECTLY, always: `/api/config` names the WS endpoint — the
-// emulator daemon's, or the C64U bridge's when a C64 Ultimate is selected (the bridge speaks the
-// same wire, so the page cannot tell the difference except by backend name and the audio rate).
-// This server proxies nothing for the page; it only knows which endpoint is the selection, and
-// offers the selection's API:
+// The browser reaches the runtime DIRECTLY: `/api/config` names the WS endpoint — the emulator daemon's, or,
+// when this workbench holds a C64 Ultimate, the WS of this process that serves the board's picture on the
+// daemon's wire (holder-server.ts). This server proxies nothing for the page; it knows which endpoint is the
+// selection, and offers the selection's API:
 //
-//   GET  /api/runtime/backend              which backend is active, which URL the page connects to
-//   GET|POST /api/runtime/devices          find + probe Ultimates (every answering device, with its reason)
+//   GET  /api/runtime/backend              which backend is active, who holds it, which URL the page connects to
+//   GET|POST /api/runtime/devices          probe named hosts (nothing is scanned for; only on the human's ask)
 //   POST /api/runtime/backend/select       choose emulator | c64u (asks first: 409 until `confirmed`)
-//   POST /api/runtime/backend/start-monitor start trxmon on a device that has our core without it
 //
-// The selection is the MACHINE's (backend.ts: one file every C64RE process follows), so a switch
-// made by the assistant shows up here, and one made here is followed by the assistant. REST
-// passwords live in this process's memory only — never in a file, never in a reply; a new bridge
-// gets its password on stdin.
+// The selection is the MACHINE's (backend.ts: one file every C64RE process follows). A C64 Ultimate is HELD by
+// the process that selected it: this server holds it only when it ran the select, and answers "held by …"
+// otherwise, without opening a connection. The device's token is optional in the select body: C64RE asks the device for it itself the
+// first time and keeps it per board in the state directory (backend.ts) — never in a reply, never in a log.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  activeBackend, activeIdentity, currentSelection, listDevices, probeHost, selectBackend, startMonitorOn,
-  rememberPassword, type BackendIdentity, type DeviceRow,
+  activeBackend, activeIdentity, currentSelection, heldBackend, heldText, listDevices, selectBackend,
+  type BackendIdentity, type DeviceRow,
 } from "../runtime/backend.js";
-import { bridgeCall, passwordFor } from "../runtime/c64u-bridge/launch.js";
+import { holderUrlFor, stopHolderServer } from "../runtime/c64u/holder-server.js";
 
 // ---- HTTP routes -----------------------------------------------------------------------------------
 
@@ -70,35 +68,45 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 /** A device address as the UI types it: a host name or IPv4/IPv6-less address, with no scheme, path or port. */
 function validHost(h: string | undefined): h is string { return !!h && /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(h); }
 
-function remember(host: string, restPort: number, password: unknown): void { rememberPassword(host, restPort, password); }
-
 /**
- * The endpoint a page connects to for the runtime, as the selection stands: what it always was with
- * the emulator, the bridge's with a C64 Ultimate. A bridge this process used that has ended (idle
- * exit) is started again here (the password is this process's memory), so the page never gets the
- * address of a dead one.
+ * The endpoint a page connects to for the runtime: the emulator's, as it always was. A C64 Ultimate is held by
+ * one process: when this workbench holds it, its browser gets the board's picture on a WS of this process
+ * (the TRX64 wire, answered from the held connection); otherwise the page gets the reason — who holds it, or
+ * that nobody does — instead of an address.
  */
 export async function runtimeUrlFor(ctx: Pick<RouteContext, "emulatorWsUrl">): Promise<{ kind: "emulator" | "c64u"; runtimeWsUrl: string; key: string; error?: string; seq?: number; by?: string }> {
-  let sel = currentSelection();
-  if (sel.kind === "emulator") return { kind: "emulator", runtimeWsUrl: ctx.emulatorWsUrl, key: sel.key, error: sel.error, seq: sel.seq, by: sel.by };
-  try { await activeBackend().call("ping", {}, 20000); sel = currentSelection(); }
-  catch (e) { return { kind: "c64u", runtimeWsUrl: sel.endpoint ?? "", key: sel.key, error: e instanceof Error ? e.message : String(e), seq: sel.seq, by: sel.by }; }
-  return { kind: "c64u", runtimeWsUrl: sel.endpoint ?? "", key: sel.key, seq: sel.seq, by: sel.by };
+  const sel = currentSelection();
+  if (sel.kind === "emulator") { void stopHolderServer(); return { kind: "emulator", runtimeWsUrl: ctx.emulatorWsUrl, key: sel.key, error: sel.error, seq: sel.seq, by: sel.by }; }
+  const backend = sel.holder === "this" ? heldBackend() : undefined;
+  if (backend) {
+    try { return { kind: "c64u", runtimeWsUrl: await holderUrlFor(backend), key: sel.key, seq: sel.seq, by: sel.by }; }
+    catch (e) { return { kind: "c64u", runtimeWsUrl: "", key: sel.key, error: `C64 Ultimate ${sel.host}: this workbench holds it but could not open its browser door: ${e instanceof Error ? e.message : String(e)}`, seq: sel.seq, by: sel.by }; }
+  }
+  void stopHolderServer();
+  const error = sel.holder === "other" && sel.heldBy
+    ? heldText(sel.heldBy)
+    : `C64 Ultimate ${sel.host} is selected, not held — select it here (host, port, token) to take it`;
+  return { kind: "c64u", runtimeWsUrl: "", key: sel.key, error, seq: sel.seq, by: sel.by };
 }
 
-/** The page asks for this every couple of seconds (it is how it notices a switch): identity and stream state are read from the bridge at most every 3 s. */
-let viewCache: { key: string; at: number; identity?: BackendIdentity; streams?: unknown } | undefined;
+/** Who holds the selected board, for the selector: this workbench, another process (with since), nobody (then "take" is offered). */
+function holderView(): Record<string, unknown> | undefined {
+  const sel = currentSelection();
+  if (sel.kind !== "c64u") return undefined;
+  const base = { host: sel.host, rpcPort: sel.rpcPort };
+  if (sel.holder === "other" && sel.heldBy) return { ...base, state: "other", heldBy: sel.heldBy, text: heldText(sel.heldBy), canTake: false };
+  if (sel.holder === "this") return { ...base, state: "this", canTake: false };
+  return { ...base, state: "none", text: `C64 Ultimate ${sel.host} is selected, not held`, canTake: true };
+}
+
+let viewCache: { key: string; at: number; identity?: BackendIdentity } | undefined;
 
 async function backendView(ctx: RouteContext): Promise<Record<string, unknown>> {
   const u = await runtimeUrlFor(ctx);
   if (!viewCache || viewCache.key !== u.key || Date.now() - viewCache.at > 3000) {
     let identity: BackendIdentity | undefined;
     try { identity = await activeIdentity(); } catch { identity = undefined; }
-    let streams: unknown;
-    if (u.kind === "c64u" && u.runtimeWsUrl && !u.error) {
-      try { streams = (await bridgeCall<{ streams?: unknown }>(u.runtimeWsUrl, "bridge/status", {}, 4000)).streams; } catch { streams = undefined; }
-    }
-    viewCache = { key: u.key, at: Date.now(), identity, streams };
+    viewCache = { key: u.key, at: Date.now(), identity };
   }
   return {
     kind: u.kind,
@@ -106,39 +114,25 @@ async function backendView(ctx: RouteContext): Promise<Record<string, unknown>> 
     emulatorWsUrl: ctx.emulatorWsUrl,
     identity: viewCache.identity,
     selection: { key: u.key, seq: u.seq, by: u.by },
-    streams: viewCache.streams,
+    holder: holderView(),
     ...(u.error ? { envError: u.error } : {}),
   };
 }
 
-function sameTarget(spec: { kind: "emulator" } | { kind: "c64u"; host: string; restPort: number }): boolean {
+function sameTarget(spec: { kind: "emulator" } | { kind: "c64u"; host: string; rpcPort: number }): boolean {
   const sel = currentSelection();
   if (spec.kind === "emulator") return sel.kind === "emulator";
-  return sel.kind === "c64u" && sel.host === spec.host && sel.restPort === spec.restPort;
+  return sel.kind === "c64u" && sel.host === spec.host && sel.rpcPort === spec.rpcPort;
 }
 
 async function listRows(body: Record<string, unknown>): Promise<DeviceRow[]> {
-  const scan = body.scan !== false && body.scan !== "0" && body.scan !== 0;
-  const broadcastAddr = str(body.broadcast) ?? "255.255.255.255";
   const hosts = (Array.isArray(body.hosts) ? body.hosts : typeof body.hosts === "string" ? body.hosts.split(",") : [])
     .map((h) => String(h).trim()).filter(Boolean)
-    .map((h) => { const m = /^([^:]+)(?::(\d+))?$/.exec(h); return m ? { host: m[1]!, restPort: m[2] ? Number(m[2]) : undefined } : { host: h }; })
+    .map((h) => { const m = /^([^:]+)(?::(\d+))?$/.exec(h); return m ? { host: m[1]!, rpcPort: m[2] ? Number(m[2]) : undefined } : { host: h }; })
     .filter((h) => validHost(h.host));
   const host = str(body.host);
-  if (validHost(host)) { remember(host, num(body.restPort) ?? 80, body.password); }
-  const rows = await listDevices({
-    discover: scan ? [{ address: broadcastAddr, port: num(body.ident_port) ?? 64, broadcast: broadcastAddr === "255.255.255.255" || broadcastAddr.endsWith(".255") }] : [],
-    hosts,
-    restPort: num(body.rest_port ?? body.restPort),
-    discoverTimeoutMs: num(body.discover_timeout_ms),
-  });
-  // A device that said it wants its password and for which this session has one: ask again with it
-  // (to that device only — a password is never offered to the other devices on the segment).
-  return Promise.all(rows.map(async (r) => {
-    const pw = passwordFor(r.host, r.restPort);
-    if (r.passwordProtected && pw && r.outcome === "unreachable") return probeHost({ host: r.host, restPort: r.restPort, password: pw });
-    return r;
-  }));
+  if (validHost(host) && !hosts.some((h) => h.host === host)) hosts.push({ host, rpcPort: num(body.rpcPort ?? body.rpc_port) });
+  return listDevices({ hosts });
 }
 
 /** Handle `/api/runtime/...`. Returns true when the request was one of ours (the response is then in flight). */
@@ -171,12 +165,12 @@ export function handleRuntimeBackendRoute(req: IncomingMessage, res: ServerRespo
         const body = await readJsonBody(req);
         const which = str(body.backend);
         if (which !== "emulator" && which !== "c64u") { sendJson(res, 400, { error: "backend must be \"emulator\" or \"c64u\"" }); return; }
-        let spec: { kind: "emulator" } | { kind: "c64u"; host: string; restPort: number };
+        let spec: { kind: "emulator" } | { kind: "c64u"; host: string; rpcPort: number };
         if (which === "emulator") spec = { kind: "emulator" };
         else {
           const host = str(body.host);
           if (!validHost(host)) { sendJson(res, 400, { error: "a C64 Ultimate needs `host` (an address or host name, without scheme or port)" }); return; }
-          spec = { kind: "c64u", host, restPort: num(body.restPort ?? body.rest_port) ?? 80 };
+          spec = { kind: "c64u", host, rpcPort: num(body.rpcPort ?? body.rpc_port) ?? 4312 };
         }
         if (!sameTarget(spec) && body.confirmed !== true) {
           const from = await activeIdentity().catch(() => undefined);
@@ -188,16 +182,12 @@ export function handleRuntimeBackendRoute(req: IncomingMessage, res: ServerRespo
           });
           return;
         }
-        if (spec.kind === "c64u") remember(spec.host, spec.restPort, body.password);
-        const pw = spec.kind === "c64u" ? passwordFor(spec.host, spec.restPort) : undefined;
         let r;
         try {
-          r = await selectBackend(spec.kind === "emulator" ? { kind: "emulator" } : { kind: "c64u", host: spec.host, restPort: spec.restPort === 80 ? undefined : spec.restPort }, {
-            password: pw,
-            startMonitor: body.startMonitor === true || body.start_monitor === true,
+          r = await selectBackend(spec.kind === "emulator" ? { kind: "emulator" } : { kind: "c64u", host: spec.host, rpcPort: spec.rpcPort }, {
+            token: str(body.token),
+            streamHost: validHost(str(body.streamHost ?? body.stream_host)) ? str(body.streamHost ?? body.stream_host) : undefined,
             paused: body.paused === true,
-            rpcPort: num(body.rpcPort ?? body.rpc_port),
-            trxmonPath: str(body.trxmonPath ?? body.trxmon_path),
             projectDir: ctx.projectDir,
           });
         } catch (e) { fail(e, 502); return; }
@@ -207,17 +197,8 @@ export function handleRuntimeBackendRoute(req: IncomingMessage, res: ServerRespo
         return;
       }
 
-      if (p === "/api/runtime/backend/start-monitor" && req.method === "POST") {
-        const body = await readJsonBody(req);
-        const host = str(body.host);
-        if (!validHost(host)) { sendJson(res, 400, { error: "start-monitor needs `host`" }); return; }
-        const restPort = num(body.restPort ?? body.rest_port) ?? 80;
-        remember(host, restPort, body.password);
-        const pw = passwordFor(host, restPort);
-        const via = body.via === "app" ? "app" : body.via === "run_file" ? "run_file" : undefined;
-        const r = await startMonitorOn({ host, restPort, password: pw, trxmonPath: str(body.trxmonPath ?? body.trxmon_path), via });
-        const row = await probeHost({ host, restPort, rpcPort: r.rpcPort, password: pw });
-        sendJson(res, 200, { started: r.started, note: r.note, device: row });
+      if (p === "/api/runtime/backend/start-monitor") {
+        sendJson(res, 410, { error: "there is nothing to start: a C64 Ultimate's monitor runs with its core; select it with its token" });
         return;
       }
 

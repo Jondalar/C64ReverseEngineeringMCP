@@ -1,19 +1,19 @@
-// Spec 889 §2 / §4 / §11 — which runtime the tools reach.
+// Spec 923 / 889 §2 — which runtime the tools reach.
 //
 // Tools import `runtimeDaemon` from HERE. It is a thin facade over the ACTIVE backend:
 //   - the emulator (the TRX64 daemon client) — the default, always;
-//   - a C64 Ultimate — only by an explicit choice: `C64RE_RUNTIME_BACKEND=c64u:<host>` or
-//     `runtime_backend action=select`. That is a RUNTIME ENDPOINT: the C64U bridge
-//     (`c64re c64u-bridge`, c64u-bridge/), a daemon of its own that holds the one device
-//     connection and speaks the daemon wire protocol. A client of it is the same client class as
-//     the emulator's; nothing in this process ever talks to the device's app.
-// There is no automatic switch in either direction. A selected C64U that stops answering is an
-// error naming the device; an environment value that does not parse is an error on every call
-// until someone chooses — it never quietly becomes the emulator.
+//   - a C64 Ultimate (trx64u) — only by an explicit choice: `C64RE_RUNTIME_BACKEND=c64u:<host>` or
+//     `runtime_backend action=select`. The process that ran the select HOLDS the board: the
+//     `C64UBackend` runs inside it, with the device's one connection, and `c64u-holder.json` says who it
+//     is. Every other C64RE process on the machine reads that file and answers "held by …" without
+//     connecting; a holder that has ended leaves the board "selected, not held" until a select takes it.
+// There is no automatic switch in either direction and nothing takes the board implicitly. A selected
+// C64U nobody holds is an error naming the select that takes it; an environment value that does not
+// parse is an error on every call until someone chooses — it never quietly becomes the emulator.
 //
-// ONE selection per machine, shared by every C64RE process (MCP servers, the workbench): a file
-// under the state directory (c64u-bridge/state.ts). A switch made by any of them is followed by
-// the others on their next call and announced to them.
+// ONE selection per machine, shared by every C64RE process (MCP servers, the workbench): a file under the
+// state directory (selection.ts). A switch made by any of them is followed by the others on their
+// next call and announced to them.
 //
 // One-shot sandboxes, reels and scenario runs are NOT reached through here: they start their own
 // private emulator daemons (`src/reel/sandbox-session.ts`) whichever backend is active. A sandbox
@@ -24,28 +24,26 @@ import { emulatorDaemon, runtimeHealth as emulatorHealth } from "./daemon-client
 import { RuntimeMethods, type BackendIdentity, type BackendNotification } from "./runtime-methods.js";
 import { isSandboxId } from "./sandbox-parity.js";
 import { callSandbox, callTraceReader } from "./sandbox-sessions.js";
-import { UltimateRest, UltimateRestError } from "./c64u/rest.js";
-import { RpcLink, RpcLinkError } from "./c64u/rpc-link.js";
-import { classifyIdent, discoverUltimates, type DiscoverTarget, type FoundDevice, type UltimateIdent } from "./c64u/discovery.js";
-import { startTrxmon } from "./c64u/start-monitor.js";
+import { BackendRefusal, C64UBackend, DEFAULT_RPC_PORT } from "./c64u/c64u-backend.js";
+import { RpcLink, RpcLinkError, clientName } from "./c64u/rpc-link.js";
 import { EXPECTED_RUNTIME_PROTOCOL, parseRuntimeProtocol } from "./setup-recipe.js";
 import { noteFreshRuntime } from "./idle-exit.js";
 import { clearHold } from "./hold.js";
-import { BridgeClient } from "./c64u-bridge/client.js";
-import { bridgeCall, ensureBridge, findBridge, rememberPassword, passwordFor, shutdownBridge, forgetPasswordsForTests, bridgeConfigFor } from "./c64u-bridge/launch.js";
-import { pidAlive, readSelection, writeSelection, type SelectionRecord } from "./c64u-bridge/state.js";
+import { deleteStoredToken, pidAlive, readHolder, removeHolder, storeToken, storedToken, writeHolder, type HolderRecord } from "./state-dir.js";
+import { readSelection, selectionFile, writeSelection, type SelectionRecord } from "./selection.js";
+import { statSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 
 export type { BackendIdentity } from "./runtime-methods.js";
-export { rememberPassword } from "./c64u-bridge/launch.js";
 
-export type BackendSpec = { kind: "emulator" } | { kind: "c64u"; host: string; restPort?: number };
+export type BackendSpec = { kind: "emulator" } | { kind: "c64u"; host: string; rpcPort?: number };
 
-/** `emulator` (or the legacy spelling of the same), or `c64u:<host>` / `c64u:<host>:<rest port>` (the port is for a device behind a forward). */
+/** `emulator` (or the legacy spelling of the same), or `c64u:<host>` / `c64u:<host>:<runtime port>` (the port is for a device behind a forward). */
 export function parseBackendSpec(raw: string): BackendSpec {
   const s = raw.trim();
   if (/^(?:emulator|trx64)$/i.test(s)) return { kind: "emulator" };
   const m = /^c64u:([^\s:/]+)(?::(\d{1,5}))?$/.exec(s);
-  if (m) return { kind: "c64u", host: m[1], restPort: m[2] ? Number(m[2]) : undefined };
+  if (m) return { kind: "c64u", host: m[1], rpcPort: m[2] ? Number(m[2]) : undefined };
   throw new Error(
     `C64RE_RUNTIME_BACKEND=${JSON.stringify(raw)} is not a backend: use "emulator" (the default) or "c64u:<host>". ` +
     `Nothing falls back to the emulator — fix the value, or choose with runtime_backend.`);
@@ -53,21 +51,23 @@ export function parseBackendSpec(raw: string): BackendSpec {
 
 // ---- the selection this process follows -----------------------------------------------------------------
 
-const SELECTION_TTL_MS = 250;
 let envChecked = false;
 let envSpec: BackendSpec | undefined;
 let envError: Error | undefined;
-/** Devices this process has selected or used while their bridge was alive: an ended bridge is then restarted, not abandoned. */
-const adopted = new Set<string>();
-const bridgeClients = new Map<string, BridgeClient>();
-let recCache: { at: number; rec: SelectionRecord | undefined } | undefined;
+let recCache: { stamp: string; rec: SelectionRecord | undefined } | undefined;
 let lastKey: string | undefined;
 
-const devKey = (host: string, restPort: number) => `${host}:${restPort}`;
+/** The selection file's identity: a new write is a new inode (atomic rename), a `down` removes it. */
+function selectionStamp(): string {
+  const st = statSync(selectionFile(), { throwIfNoEntry: false });
+  return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : "none";
+}
 
+/** Re-read only when the file changed. A time-based cache answered a `down` or another process's select
+ *  with the old choice for its whole lifetime. */
 function readSelectionCached(): SelectionRecord | undefined {
-  const now = Date.now();
-  if (!recCache || now - recCache.at > SELECTION_TTL_MS) recCache = { at: now, rec: readSelection() };
+  const stamp = selectionStamp();
+  if (!recCache || recCache.stamp !== stamp) recCache = { stamp, rec: readSelection() };
   return recCache.rec;
 }
 const dropSelectionCache = () => { recCache = undefined; };
@@ -80,51 +80,147 @@ function readEnv(): void {
   try { envSpec = parseBackendSpec(e); } catch (err) { envError = err instanceof Error ? err : new Error(String(err)); }
 }
 
-type Resolved = { kind: "emulator" } | { kind: "c64u"; host: string; restPort: number; rec?: SelectionRecord; config?: BridgeClient["target"]["config"] };
+type Resolved = { kind: "emulator" } | { kind: "c64u"; host: string; rpcPort: number };
 
-/**
- * What this process reaches right now. The shared record wins; a record of a C64U whose bridge is
- * gone counts only for a process that used that device (it restarts the bridge) — for a fresh
- * process it is stale, and the environment or the emulator default applies. The environment is
- * only the initial choice: once anyone has chosen, the record decides.
- */
+/** What this process reaches right now. The shared record wins; the environment is only the initial choice. */
 function resolveSelection(): Resolved {
   readEnv();
   const rec = readSelectionCached();
-  if (rec?.kind === "emulator") return { kind: "emulator" };
-  if (rec?.kind === "c64u" && rec.device && rec.endpoint) {
-    const k = devKey(rec.device.host, rec.device.restPort);
-    if (pidAlive(rec.bridgePid)) { adopted.add(k); return { kind: "c64u", host: rec.device.host, restPort: rec.device.restPort, rec, config: rec.config }; }
-    if (adopted.has(k)) return { kind: "c64u", host: rec.device.host, restPort: rec.device.restPort, rec, config: rec.config };
-  }
+  if (rec?.backend === "emulator") return { kind: "emulator" };
+  if (rec?.backend === "c64u" && rec.host && rec.rpcPort) return { kind: "c64u", host: rec.host, rpcPort: rec.rpcPort };
   if (envError) throw envError;
-  if (envSpec?.kind === "c64u") return { kind: "c64u", host: envSpec.host, restPort: envSpec.restPort ?? 80 };
+  if (envSpec?.kind === "c64u") return { kind: "c64u", host: envSpec.host, rpcPort: envSpec.rpcPort ?? DEFAULT_RPC_PORT };
   return { kind: "emulator" };
 }
 
-const selKey = (r: Resolved) => (r.kind === "emulator" ? "emulator" : `c64u:${devKey(r.host, r.restPort)}`);
+const selKey = (r: Resolved) => (r.kind === "emulator" ? "emulator" : `c64u:${r.host}:${r.rpcPort}`);
 
-function clientFor(r: Extract<Resolved, { kind: "c64u" }>): BridgeClient {
-  const k = devKey(r.host, r.restPort);
-  let c = bridgeClients.get(k);
-  if (!c) {
-    c = new BridgeClient({ host: r.host, restPort: r.restPort, endpoint: r.rec?.endpoint ?? "", bridgePid: r.rec?.bridgePid, config: r.config }, (rec) => { recCache = { at: Date.now(), rec }; });
-    bridgeClients.set(k, c);
-  } else if (r.rec) {
-    // another process restarted the bridge on a new port: follow it
-    c.target.endpoint = r.rec.endpoint ?? c.target.endpoint;
-    c.target.bridgePid = r.rec.bridgePid;
-  }
-  return c;
+// ---- holding the board (Spec 923 D3) --------------------------------------------------------------------
+
+interface Held { backend: C64UBackend; host: string; rpcPort: number; record: HolderRecord; watch: ReturnType<typeof setInterval> }
+let held: Held | undefined;
+let exitHookInstalled = false;
+/** The last time the device ended the connection this process held: shown by the "selected, not held" answer. */
+let lastLost: { host: string; rpcPort: number; reason: string; at: string } | undefined;
+const OWN_SLOT_RETRY_MS = 3000;
+/** Does a -32001 text name a client of THIS process (`c64re-<role>-<pid>@…`; the device may rewrite the `@`)? */
+const ownClientNamed = (text: string): boolean => new RegExp(`c64re-(mcp|ui)-${process.pid}(?![0-9])`).test(text);
+
+const roleOf = (): "mcp" | "ui" => (process.env.C64RE_PROCESS_ROLE === "the workbench" ? "ui" : "mcp");
+
+/** The board this process holds, for the one door that serves it on (the workbench's browser URL). */
+export function heldBackend(): C64UBackend | undefined { return held?.backend; }
+
+/** "C64 Ultimate <host> is held by <client> since <time>" — the sentence every other process answers with. */
+export function heldText(h: HolderRecord): string { return `C64 Ultimate ${h.host} is held by ${h.client} since ${h.since}`; }
+
+/** Who holds the board, as this process can tell without connecting: itself, another live process, or nobody (a record whose process ended is "nobody"). */
+export function holderOf(): { who: "this" | "other" | "none"; record?: HolderRecord; ended?: HolderRecord } {
+  if (held) return { who: "this", record: held.record };
+  const r = readHolder();
+  if (!r) return { who: "none" };
+  if (r.pid === process.pid) return { who: "none", ended: r };
+  return pidAlive(r.pid) ? { who: "other", record: r } : { who: "none", ended: r };
 }
 
-/** What the selection looks like to a status line or the workbench: the kind, the device, the endpoint, a key that changes with a switch. */
-export function currentSelection(): { kind: "emulator" | "c64u"; key: string; host?: string; restPort?: number; endpoint?: string; seq?: number; by?: string; error?: string } {
+function selectCommand(host: string, rpcPort: number): string {
+  return `runtime_backend select backend=c64u host=${host}${rpcPort !== DEFAULT_RPC_PORT ? ` rpc_port=${rpcPort}` : ""}`;
+}
+
+/** What a call says when this process does not hold the selected board. */
+function unheldMessage(host: string, rpcPort: number): string {
+  const h = holderOf();
+  if (h.who === "other" && h.record) return `${heldText(h.record)} — a board has one holder; ask that session, or select the emulator`;
+  const lost = lastLost && lastLost.host === host && lastLost.rpcPort === rpcPort ? ` (the device ended this process's connection at ${lastLost.at}: ${lastLost.reason})` : "";
+  const ended = lost || (h.ended ? ` (its holder ${h.ended.client}, pid ${h.ended.pid}, has ended)` : "");
+  return `C64 Ultimate ${host} is selected, not held${ended} — ${selectCommand(host, rpcPort)} takes it`;
+}
+
+/** The selected board as a process that does not hold it sees it: it can say who does, and it connects to nothing. */
+class UnheldBackend extends RuntimeMethods {
+  readonly kind = "c64u" as const;
+  constructor(private readonly host: string, private readonly rpcPort: number) { super(); }
+  setProjectDir(): void { /* nothing to bind: this process holds no connection */ }
+  onNotification(): () => void { return () => undefined; }
+  async describe(): Promise<BackendIdentity> {
+    const h = holderOf();
+    return {
+      kind: "c64u",
+      label: `C64 Ultimate ${this.host}`,
+      endpoint: `ws://${this.host}:${this.rpcPort}/`,
+      device: {
+        host: this.host, rpcPort: this.rpcPort,
+        capabilities: "not connected", capabilityGaps: [],
+        ...(h.who === "other" && h.record ? { heldBy: { client: h.record.client, pid: h.record.pid, since: h.record.since } } : {}),
+      },
+    };
+  }
+  call<T = unknown>(method: string): Promise<T> {
+    return Promise.reject(new BackendRefusal(`${method}: ${unheldMessage(this.host, this.rpcPort)}`));
+  }
+}
+const unheldCache = new Map<string, UnheldBackend>();
+
+function unheldFor(r: Extract<Resolved, { kind: "c64u" }>): UnheldBackend {
+  const k = selKey(r);
+  let u = unheldCache.get(k);
+  if (!u) { u = new UnheldBackend(r.host, r.rpcPort); unheldCache.set(k, u); }
+  return u;
+}
+
+/** Let go of the board this process holds: streams stop, the connection closes (the device then lets go of keys and streams), the holder file goes. */
+export async function releaseHeldBoard(): Promise<{ released: boolean; host?: string }> {
+  const h = held;
+  if (!h) return { released: false };
+  held = undefined;
+  clearInterval(h.watch);
+  try { await h.backend.closeAndWait(); } catch { /* the device is gone: the socket is closed regardless */ }
+  removeHolder(process.pid);
+  return { released: true, host: h.host };
+}
+
+/** The process is ending: drop the socket and the holder file now, synchronously. */
+function releaseHeldSync(): void {
+  const h = held;
+  if (!h) return;
+  held = undefined;
+  clearInterval(h.watch);
+  h.backend.dropNow();
+  removeHolder(process.pid);
+}
+
+function installExitHook(): void {
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.on("exit", releaseHeldSync);
+  // A host that handles the signal itself (the MCP server, the workbench) ends through process.exit and so
+  // through the hook above. A host that does not would die without it: then the signal lets go of the board
+  // first and is raised again, so its default still ends the process.
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    if (process.listenerCount(sig) === 0) process.once(sig, () => { releaseHeldSync(); process.kill(process.pid, sig); });
+  }
+}
+
+/** The holder lets go on its own when the machine's selection stops naming its board, or the holder file is gone (`c64re down`). */
+function watchSelection(h: { host: string; rpcPort: number }): ReturnType<typeof setInterval> {
+  const t = setInterval(() => {
+    const sel = readSelection();
+    const rec = readHolder();
+    const stillOurs = sel?.backend === "c64u" && sel.host === h.host && sel.rpcPort === h.rpcPort && rec?.pid === process.pid;
+    if (!stillOurs) void releaseHeldBoard();
+  }, 1000);
+  t.unref?.();
+  return t;
+}
+
+/** What the selection looks like to a status line or the workbench: the kind, the board, who holds it, a key that changes with a switch. */
+export function currentSelection(): { kind: "emulator" | "c64u"; key: string; host?: string; rpcPort?: number; holder?: "this" | "other" | "none"; heldBy?: HolderRecord; seq?: number; by?: string; error?: string } {
   let r: Resolved;
   try { r = resolveSelection(); }
   catch (e) { return { kind: "emulator", key: "emulator", error: e instanceof Error ? e.message : String(e) }; }
   if (r.kind === "emulator") return { kind: "emulator", key: "emulator", seq: readSelectionCached()?.seq, by: readSelectionCached()?.by };
-  return { kind: "c64u", key: selKey(r), host: r.host, restPort: r.restPort, endpoint: r.rec?.endpoint, seq: r.rec?.seq, by: r.rec?.by };
+  const h = holderOf();
+  return { kind: "c64u", key: selKey(r), host: r.host, rpcPort: r.rpcPort, holder: h.who, heldBy: h.record, seq: readSelectionCached()?.seq, by: readSelectionCached()?.by };
 }
 
 /** The backend the tools reach right now. */
@@ -138,7 +234,9 @@ export function activeBackend(): RuntimeMethods {
       "What is on screen and in the tool answers from now on is that machine's.");
   }
   lastKey = key;
-  return r.kind === "emulator" ? emulatorDaemon : clientFor(r);
+  if (r.kind === "emulator") return emulatorDaemon;
+  if (held && held.host === r.host && held.rpcPort === r.rpcPort) return held.backend;
+  return unheldFor(r);
 }
 
 /** The identity of the active backend, for status lines. Never starts or connects anything. */
@@ -196,210 +294,261 @@ export const runtimeDaemon: RuntimeMethods = new Proxy({} as RuntimeMethods, {
   has(_t, prop) { return prop in (activeBackend() as object); },
 });
 
+// ---- the board's token (Spec 923 D3, "Koppeln und merken") ----------------------------------------------
+
+const UI_GRANT_TIMEOUT_MS = 5000;
+const UI_GRANT_BUSY_MS = 5000;
+
+const uiPortOf = (explicit?: number): number => {
+  const e = Number(process.env.C64RE_C64U_UI_PORT);
+  return explicit ?? (Number.isInteger(e) && e > 0 ? e : 80);
+};
+
+/** `POST /v1/ui/grant`: the device's first answer is the token, every later one a refusal with its reason. Never routed through a proxy; 503 (busy) is retried briefly. */
+async function grantToken(host: string, uiPort: number): Promise<{ token: string } | { refused: string }> {
+  const until = Date.now() + UI_GRANT_BUSY_MS;
+  for (;;) {
+    const r = await new Promise<{ status: number; body: string } | { error: string }>((resolve) => {
+      const req = httpRequest({ host, port: uiPort, path: "/v1/ui/grant", method: "POST", agent: false, timeout: UI_GRANT_TIMEOUT_MS, headers: { "Content-Length": "0" } }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => { if (body.length < 4096) body += c; });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        res.on("error", (e) => resolve({ error: e.message }));
+      });
+      req.on("timeout", () => { req.destroy(); resolve({ error: `no answer on port ${uiPort} within ${UI_GRANT_TIMEOUT_MS} ms` }); });
+      req.on("error", (e) => resolve({ error: e.message }));
+      req.end();
+    });
+    if ("error" in r) return { refused: `unreachable: ${r.error}` };
+    if (r.status === 503 && Date.now() < until) { await new Promise((x) => setTimeout(x, 250)); continue; }
+    if (r.status === 200) {
+      try {
+        const t = (JSON.parse(r.body) as { token?: unknown }).token;
+        if (typeof t === "string" && t) return { token: t };
+      } catch { /* answered 200 without a token */ }
+      return { refused: "HTTP 200 without a token" };
+    }
+    const why = r.body.trim().replace(/\s+/g, " ").slice(0, 200);
+    return { refused: `HTTP ${r.status}${why ? `: ${why}` : ""}` };
+  }
+}
+
+/**
+ * Run `attempt` with the token this board needs, the one flow every door shares (select, probe):
+ * the token to try is the one given, else the one kept for this host, else none. A given token the device
+ * accepts is kept; one it refuses throws and touches nothing kept. A kept token the device refuses is
+ * dropped, and the flow goes on as "none". With none and the device asking for one (-32010) C64RE asks the
+ * device's UI service itself, keeps the answer and tries again. Nothing here ever prints a token.
+ */
+async function withBoardToken<T>(host: string, explicit: string | undefined, uiPortOpt: number | undefined, attempt: (token: string | undefined) => Promise<T>): Promise<T> {
+  let token = explicit || storedToken(host);
+  let fromStore = !explicit && !!token;
+  let asked = false;
+  for (;;) {
+    try {
+      const v = await attempt(token);
+      if (explicit && token === explicit) storeToken(host, explicit);
+      return v;
+    } catch (e) {
+      const code = e instanceof RpcLinkError ? e.code : undefined;
+      if (code === -32011 && fromStore) { deleteStoredToken(host); token = undefined; fromStore = false; continue; }
+      if (code === -32010 && !token && !asked) {
+        asked = true;
+        const uiPort = uiPortOf(uiPortOpt);
+        const g = await grantToken(host, uiPort);
+        if ("token" in g) { storeToken(host, g.token); token = g.token; continue; }
+        throw new RpcLinkError(
+          `C64 Ultimate ${host} needs its token. C64RE asked the device for it (POST /v1/ui/grant) and the device answered ${JSON.stringify(g.refused)}. ` +
+          "The device hands the token out only once; it is in ui.token in the core's folder on the device (reach it by FTP) — pass it as token= " +
+          "(runtime_backend select, or the workbench's token field) and C64RE keeps it; or delete that file and select again for a new one.",
+          "refused", -32010);
+      }
+      throw e;
+    }
+  }
+}
+
 export interface SelectOptions {
-  /** REST password for a C64U; kept in memory for the session only (handed to the bridge on its stdin). */
-  password?: string;
-  /** Full device path of trxmon.u2a, for a start. */
-  trxmonPath?: string;
+  /** The device's token, when the person has it: kept per board in the state directory once the device accepts it. Without one C64RE keeps the stored one, else asks the device itself. */
+  token?: string;
+  /** Port of the device's UI service (default `C64RE_C64U_UI_PORT`, else 80) — where the token is asked for. */
+  uiPort?: number;
   rpcPort?: number;
   projectDir?: string;
-  /** Start trxmon first when the device has our core without it (§3a). */
-  startMonitor?: boolean;
+  /** The address the board is told to send its picture and sound to (default: this host's address on the connection to the board). */
+  streamHost?: string;
   /** Leave the machine paused after select. */
   paused?: boolean;
 }
 
 /**
- * Choose the backend, for every C64RE process on this machine. The emulator needs nothing; a C64U
- * is a bridge that is attached to or started (probe, optional trxmon start, the ONE app connection,
- * ping, capabilities — all the bridge's) BEFORE the choice is written: a device that cannot be
- * selected leaves the previous choice exactly as it was and says why. Leaving a C64U (back to the
- * emulator, or to another device) stops its bridge: the streams stop and the device's app slot is
- * free when this returns.
+ * Choose the backend, for every C64RE process on this machine. The emulator needs nothing. A C64U is
+ * connected to FROM THIS PROCESS (token, `client=` name, `ping`, capabilities) BEFORE the choice is
+ * written: a board that cannot be selected — held by someone, token refused — leaves the previous choice
+ * exactly as it was and says why. Success makes this process the holder: the holder file, then the
+ * selection. Leaving a C64U (back to the emulator, or to another board) closes the connection and
+ * removes the holder file when it is this process's; another process's holder lets go within a second of
+ * seeing the selection change.
  */
 export async function selectBackend(spec: BackendSpec, opts: SelectOptions = {}): Promise<{ identity: BackendIdentity; notes: string[] }> {
   envError = undefined;
   envChecked = true;
   dropSelectionCache();
-  const prev = readSelection();
-  const prevC64u = prev?.kind === "c64u" && prev.device && prev.endpoint && pidAlive(prev.bridgePid) ? prev : undefined;
 
   if (spec.kind === "emulator") {
-    const rec = writeSelection({ kind: "emulator", by: byWho() });
-    recCache = { at: Date.now(), rec };
-    lastKey = "emulator";
     const notes = ["the emulator is the active runtime"];
-    if (prevC64u?.endpoint) {
-      const ok = await shutdownBridge(prevC64u.endpoint);
-      notes.push(ok ? `the C64U bridge for ${prevC64u.device!.host} was stopped (streams off, the device's app connection released)` : `the C64U bridge for ${prevC64u.device!.host} did not answer a stop — it ends itself when idle`);
-    }
-    bridgeClients.clear();
+    const other = held ? undefined : holderOf();
+    const had = await releaseHeldBoard();
+    if (had.released) notes.push(`the connection to C64 Ultimate ${had.host} was closed (streams off, the device's one connection released)`);
+    else if (other?.who === "other" && other.record) notes.push(`${other.record.client} (pid ${other.record.pid}) holds C64 Ultimate ${other.record.host}; it lets go of the board within a second of seeing this selection`);
+    writeSelection({ backend: "emulator", by: byWho() });
+    recCache = undefined;
+    lastKey = "emulator";
     return { identity: await emulatorDaemon.describe(), notes };
   }
 
-  const restPort = spec.restPort ?? 80;
-  const k = devKey(spec.host, restPort);
   // Spec 902 D3 — choosing a C64 Ultimate is an explicit start: it ends a `c64re down`.
   clearHold();
-  if (opts.password !== undefined) rememberPassword(spec.host, restPort, opts.password);
-  // A switch from another device frees the fixed UDP ports BEFORE the new bridge binds them — but
-  // only once the new one has connected: a device that cannot be selected leaves the old choice
-  // (and its streams) exactly as it was.
-  const switching = !!prevC64u && devKey(prevC64u.device!.host, prevC64u.device!.restPort) !== k;
-  const handle = await ensureBridge(bridgeConfigFor(spec.host, restPort, {
-    rpcPort: opts.rpcPort, trxmonPath: opts.trxmonPath, startMonitor: opts.startMonitor, paused: opts.paused,
-    projectDir: opts.projectDir, deferStreams: switching,
-  }));
-  const notes = [...handle.notes];
-  const rec = writeSelection({
-    kind: "c64u", by: byWho(), device: { host: spec.host, restPort }, endpoint: handle.endpoint, bridgePid: handle.pid,
-    config: { rpcPort: opts.rpcPort, trxmonPath: opts.trxmonPath, paused: opts.paused },
-  });
-  recCache = { at: Date.now(), rec };
-  adopted.add(k);
-  lastKey = `c64u:${k}`;
-  bridgeClients.delete(k);
-  if (switching && prevC64u) {
-    bridgeClients.delete(devKey(prevC64u.device!.host, prevC64u.device!.restPort));
-    await shutdownBridge(prevC64u.endpoint!);
-    const began = await bridgeCall<{ notes: string[] }>(handle.endpoint, "bridge/begin_streams", {}, 15000).catch((e) => ({ notes: [`picture and sound unavailable: ${e instanceof Error ? e.message : String(e)}`] }));
-    notes.push(...began.notes);
+  const rpcPort = spec.rpcPort ?? opts.rpcPort ?? DEFAULT_RPC_PORT;
+  const other = holderOf();
+  if (other.who === "other" && other.record) throw new Error(`${heldText(other.record)} — a board has one holder; select does not take it from a live session`);
+  if (held && held.host === spec.host && held.rpcPort === rpcPort) {
+    return { identity: await held.backend.describe(), notes: ["this process already holds that board; the connection is unchanged"] };
   }
-  const c = clientFor({ kind: "c64u", host: spec.host, restPort, rec, config: { rpcPort: opts.rpcPort, trxmonPath: opts.trxmonPath, paused: opts.paused, startMonitor: opts.startMonitor } });
-  return { identity: await c.describe(), notes };
+  // A switch from another board frees the fixed UDP ports BEFORE the new one binds them — but only once
+  // the new one has connected: a board that cannot be selected leaves the old choice (and its streams) as it was.
+  const switching = !!held;
+  const client = clientName(roleOf());
+  // The device frees its one slot only once it has processed our close: a -32001 that names THIS process's own
+  // client is our just-closed connection, and is retried for a short while. Any other holder is refused at once.
+  const retryUntil = Date.now() + OWN_SLOT_RETRY_MS;
+  const { backend, report } = await withBoardToken(spec.host, opts.token, opts.uiPort, async (token) => {
+    for (;;) {
+      const b = new C64UBackend({ host: spec.host, rpcPort, token, client, projectDir: opts.projectDir, streamHost: opts.streamHost });
+      try { return { backend: b, report: await b.connect({ paused: opts.paused, deferStreams: switching }) }; }
+      catch (e) {
+        const ownSlot = e instanceof RpcLinkError && e.code === -32001 && ownClientNamed(e.message);
+        if (!ownSlot || Date.now() >= retryUntil) throw e;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+  });
+  const notes = [...report.notes];
+  if (switching) {
+    await releaseHeldBoard();
+    notes.push(...await backend.beginStreams());
+  }
+  const record: HolderRecord = { host: spec.host, rpcPort, pid: process.pid, client, since: new Date().toISOString() };
+  writeHolder(record);
+  writeSelection({ backend: "c64u", by: byWho(), host: spec.host, rpcPort });
+  recCache = undefined;
+  held = { backend, host: spec.host, rpcPort, record, watch: watchSelection({ host: spec.host, rpcPort }) };
+  // The device ended the connection (gate, keep-alive timeout, power off): the holder file goes, so the board reads
+  // "selected, not held"; the reason stays on the backend and in lastLost. Nothing reconnects.
+  backend.onLost((reason) => { if (held?.backend === backend) { lastLost = { host: spec.host, rpcPort, reason, at: new Date().toISOString() }; void releaseHeldBoard(); } });
+  installExitHook();
+  lastKey = `c64u:${spec.host}:${rpcPort}`;
+  return { identity: report.identity, notes };
 }
 
 function byWho(): string { return `${process.env.C64RE_PROCESS_ROLE ?? "c64re"}:${process.pid}`; }
-
-/** Start trxmon on a device (§3a) without selecting it: REST only, then say what the ident shows. */
-export async function startMonitorOn(
-  target: { host: string; restPort?: number; password?: string; fetchImpl?: typeof fetch; trxmonPath?: string; via?: "run_file" | "app" },
-): Promise<{ started: boolean; note: string; rpcPort?: number }> {
-  const restPort = target.restPort ?? 80;
-  const pw = target.password ?? passwordFor(target.host, restPort);
-  const rest = new UltimateRest(target.host, restPort, pw, target.fetchImpl);
-  const r = await startTrxmon(rest, { via: target.via, path: target.trxmonPath });
-  return { started: r.started, note: r.note, rpcPort: r.rpcPort };
-}
 
 // ---- probe and list (§3) -------------------------------------------------------------------
 
 export interface DeviceRow {
   host: string;
-  restPort: number;
-  hostname?: string;
+  rpcPort: number;
   product?: string;
+  core?: string;
   firmware?: string;
-  board?: string;
-  /** What the ident said, then what the ping said. */
-  outcome: "stock" | "core-no-monitor" | "offered" | "not-offered" | "unreachable";
-  /** Why, in the words a list shows. Every device is listed with its reason. */
+  /** held: someone holds the board; token: it wants one; offered / not-offered: it answered; unreachable. */
+  outcome: "offered" | "not-offered" | "held" | "token" | "unreachable";
+  /** Why, in the words a list shows. */
   reason: string;
   selectable: boolean;
-  /** Set for a device with our core and no trxmon: the action that makes it selectable. */
-  action?: "start_monitor";
-  passwordProtected?: boolean;
-  /** The ping the app answered, when it was asked. */
+  /** The ping the device answered, when it was asked. */
   ping?: Record<string, unknown>;
-  /** True when this is the selected device (its held connection answered, no second one). */
-  held?: boolean;
+  /** Set when this machine's holder file names who holds it (nothing was connected). */
+  heldBy?: HolderRecord;
+  /** True when this process holds the board (its held connection answered, no second one). */
+  heldHere?: boolean;
 }
 
 export interface ProbeTarget {
   host: string;
-  restPort?: number;
   rpcPort?: number;
-  password?: string;
-  fetchImpl?: typeof fetch;
-  /** Ident already in hand (from UDP discovery) — skips `/v1/info` for the classification but the REST probe still runs for git hash. */
-  ident?: UltimateIdent;
+  token?: string;
+  uiPort?: number;
 }
 
 /** Read a ping into "offered / not offered, and why". */
 function judgePing(ping: Record<string, unknown>): { offered: boolean; reason: string } {
   const got = parseRuntimeProtocol(typeof ping.runtime_version === "string" ? ping.runtime_version : undefined);
   if (got === EXPECTED_RUNTIME_PROTOCOL && ping.backend === "c64u") {
-    return { offered: true, reason: `trxmon answered: ${ping.runtime_version}, ${typeof ping.version === "string" ? ping.version : "version unknown"}` };
+    return { offered: true, reason: `the device answered: ${ping.runtime_version}, ${typeof ping.version === "string" ? ping.version : "version unknown"}` };
   }
-  return { offered: false, reason: `the app on the port answered runtime_version ${JSON.stringify(ping.runtime_version ?? null)}, backend ${JSON.stringify(ping.backend ?? null)} — C64RE needs trx64-runtime/${EXPECTED_RUNTIME_PROTOCOL} and backend "c64u"` };
+  return { offered: false, reason: `the device answered runtime_version ${JSON.stringify(ping.runtime_version ?? null)}, backend ${JSON.stringify(ping.backend ?? null)} — C64RE needs trx64-runtime/${EXPECTED_RUNTIME_PROTOCOL} and backend "c64u"` };
+}
+
+function rowFromPing(base: { host: string; rpcPort: number }, ping: Record<string, unknown>, extra: Partial<DeviceRow> = {}): DeviceRow {
+  const d = ping.device && typeof ping.device === "object" ? ping.device as Record<string, unknown> : {};
+  const j = judgePing(ping);
+  return {
+    ...base,
+    product: typeof d.product === "string" ? d.product : undefined,
+    core: typeof d.core === "string" ? d.core : undefined,
+    firmware: typeof d.firmware_version === "string" ? d.firmware_version : undefined,
+    outcome: j.offered ? "offered" : "not-offered", reason: j.reason, selectable: j.offered, ping, ...extra,
+  };
 }
 
 /**
- * Probe ONE device: `GET /v1/info`, classify, and — only when the ident says trxmon is
- * serving — `ping` the app. For the device that is already selected the ping rides its held
- * connection (the app serves one client; a second would be refused, by us, against ourselves).
+ * Probe ONE board: connect, `ping`, close. A board this machine's holder file says is held by another
+ * live process is answered from that file and never connected to; the board this process holds is
+ * pinged on its held connection (the device serves one client; a second would be refused, by us,
+ * against ourselves). A refusal of the device — held, token — is the outcome, in its words.
  */
 export async function probeHost(t: ProbeTarget): Promise<DeviceRow> {
-  const restPort = t.restPort ?? 80;
-  const base = { host: t.host, restPort } as const;
-  let info: UltimateIdent;
-  try {
-    info = (await new UltimateRest(t.host, restPort, t.password, t.fetchImpl, 4000).info()) as UltimateIdent;
-  } catch (e) {
-    const status = e instanceof UltimateRestError ? e.status : undefined;
-    if (status === 403) {
-      return { ...base, outcome: "unreachable", reason: "the device wants its REST password (X-Password) before it says what it is", selectable: false, passwordProtected: true };
+  const rpcPort = t.rpcPort ?? DEFAULT_RPC_PORT;
+  const base = { host: t.host, rpcPort } as const;
+  const h = holderOf();
+  if (h.record && h.record.host === t.host && h.record.rpcPort === rpcPort) {
+    if (h.who === "other") return { ...base, outcome: "held", reason: heldText(h.record), selectable: false, heldBy: h.record };
+    if (h.who === "this" && held) {
+      try { return rowFromPing(base, await held.backend.call<Record<string, unknown>>("ping", {}, 5000), { heldHere: true, heldBy: h.record }); }
+      catch (e) { return { ...base, outcome: "not-offered", reason: e instanceof Error ? e.message : String(e), selectable: false, heldHere: true, heldBy: h.record }; }
     }
-    return { ...base, outcome: "unreachable", reason: e instanceof Error ? e.message : String(e), selectable: false };
   }
-  const row = {
-    ...base,
-    hostname: typeof info.hostname === "string" ? info.hostname : undefined,
-    product: typeof info.product === "string" ? info.product : undefined,
-    firmware: typeof info.firmware_version === "string" ? info.firmware_version : undefined,
-    board: info.trx64?.board,
-    passwordProtected: info.password_protected === true ? true : undefined,
-  };
-  const verdict = classifyIdent(info);
-  if (verdict.outcome === "stock") return { ...row, outcome: "stock", reason: verdict.reason, selectable: false };
-  if (verdict.outcome === "core-no-monitor") {
-    return { ...row, outcome: "core-no-monitor", reason: verdict.reason, selectable: false, action: "start_monitor" };
-  }
-  const port = t.rpcPort ?? verdict.rpc;
-  // The bridge for this device holds the app's one connection: ask it (it pings on the held link).
-  const held = await findBridge(t.host, restPort);
   try {
-    let ping: Record<string, unknown>;
-    if (held) ping = await bridgeCall<Record<string, unknown>>(held.entry.endpoint, "bridge/probe", {}, 8000);
-    else {
-      const link = new RpcLink(t.host, port);
-      try { await link.open(3000); ping = await link.call<Record<string, unknown>>("ping", {}, 4000); }
-      finally { link.close(); } // a probe of a device we do not hold gives the one slot straight back
-    }
-    const j = judgePing(ping);
-    return { ...row, outcome: j.offered ? "offered" : "not-offered", reason: j.reason, selectable: j.offered, ping, held: held ? true : undefined };
+    return await withBoardToken(t.host, t.token, t.uiPort, async (token) => {
+      const link = new RpcLink(t.host, rpcPort, { token, client: clientName(roleOf()) });
+      try {
+        await link.open(3000);
+        return rowFromPing(base, await link.call<Record<string, unknown>>("ping", {}, 4000));
+      } finally { await link.closeAndWait(); } // a probe gives the one slot back before it returns
+    });
   } catch (e) {
-    // A held port is reported verbatim: the reason names the port and the peer holding it.
-    const why = e instanceof RpcLinkError || e instanceof Error ? e.message : String(e);
-    return { ...row, outcome: "not-offered", reason: why, selectable: false };
+    const code = e instanceof RpcLinkError ? e.code : undefined;
+    const why = e instanceof Error ? e.message : String(e);
+    if (code === -32001) return { ...base, outcome: "held", reason: why, selectable: false };
+    if (code === -32010 || code === -32011) return { ...base, outcome: "token", reason: why, selectable: false };
+    return { ...base, outcome: e instanceof RpcLinkError && e.kind === "refused" ? "not-offered" : "unreachable", reason: why, selectable: false };
   }
 }
 
 export interface ListOptions {
-  /** Where to send the ident datagram. Empty: no UDP scan (hosts only). */
-  discover?: readonly DiscoverTarget[];
-  discoverTimeoutMs?: number;
-  /** Devices to probe by address, in addition to whoever answers the scan. */
-  hosts?: readonly { host: string; restPort?: number; rpcPort?: number }[];
-  /** REST port assumed for a device found by scan. */
-  restPort?: number;
-  password?: string;
-  fetchImpl?: typeof fetch;
+  /** Boards to probe by address (named; nothing is scanned for). */
+  hosts?: readonly { host: string; rpcPort?: number; token?: string; uiPort?: number }[];
 }
 
-/** Every answering device, probed, each with its reason; the emulator is always the first row's sibling. */
+/** Every named board, probed, each with its reason. */
 export async function listDevices(o: ListOptions): Promise<DeviceRow[]> {
-  const found: FoundDevice[] = o.discover?.length ? await discoverUltimates({ targets: o.discover, timeoutMs: o.discoverTimeoutMs }) : [];
   const seen = new Set<string>();
   const targets: ProbeTarget[] = [];
   for (const h of o.hosts ?? []) {
-    const k = `${h.host}:${h.restPort ?? 80}`;
-    if (!seen.has(k)) { seen.add(k); targets.push({ ...h, password: o.password, fetchImpl: o.fetchImpl }); }
-  }
-  for (const f of found) {
-    const rp = o.restPort ?? 80;
-    const k = `${f.address}:${rp}`;
-    if (!seen.has(k)) { seen.add(k); targets.push({ host: f.address, restPort: rp, password: o.password, fetchImpl: o.fetchImpl, ident: f.ident }); }
+    const k = `${h.host}:${h.rpcPort ?? DEFAULT_RPC_PORT}`;
+    if (!seen.has(k)) { seen.add(k); targets.push(h); }
   }
   return Promise.all(targets.map((t) => probeHost(t)));
 }
@@ -413,24 +562,23 @@ export async function runtimeHealth(): Promise<{ ok: true; build?: string } | { 
   catch (e) { return { ok: false, reason: e instanceof Error ? e.message : String(e), recipe: "Set C64RE_RUNTIME_BACKEND to emulator or c64u:<host>, or unset it for the emulator." }; }
   if (b.kind === "c64u") {
     try {
-      const ping = await b.call<Record<string, unknown>>("bridge/probe", {}, 10000);
+      const ping = await b.call<Record<string, unknown>>("ping", {}, 10000);
       return { ok: true, build: typeof ping.version === "string" ? ping.version : undefined };
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      return { ok: false, reason, recipe: "Start trxmon on the device (runtime_backend action=start_monitor) or select the emulator (runtime_backend action=select backend=emulator). C64RE does not switch by itself." };
+      return { ok: false, reason, recipe: "Take the board with runtime_backend action=select backend=c64u host=<host> token=<token> (only when C64RE does not have it yet), or select the emulator (runtime_backend action=select backend=emulator). C64RE does not switch by itself." };
     }
   }
   return emulatorHealth();
 }
 
-/** Test seam: forget what this process followed (not the shared files). */
+/** Test seam: forget what this process followed (not the shared files) and let go of a held board. */
 export function resetBackendForTests(): void {
-  bridgeClients.clear();
-  adopted.clear();
+  releaseHeldSync();
+  unheldCache.clear();
   recCache = undefined;
   lastKey = undefined;
   envChecked = false;
   envSpec = undefined;
   envError = undefined;
-  forgetPasswordsForTests();
 }

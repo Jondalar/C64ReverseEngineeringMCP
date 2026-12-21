@@ -1,8 +1,8 @@
 // Spec 902 D3 — down stays down.
 //
-// `c64re down` writes <state dir>/hold.json first. While it exists none of the four automatic
+// `c64re down` writes <state dir>/hold.json first. While it exists none of the automatic
 // triggers starts anything: the MCP server's eager start, the lazy start on the first runtime tool
-// call, the UI dev server, and a C64U bridge restart by a process that had used the device. An
+// call and the UI dev server. An
 // explicit start clears it: `c64re up`, `c64re ui`, runtime_session_start, selecting a C64U.
 // A sandbox (runtime_sandbox_run) is not blocked: it is born with a budget and ends itself.
 
