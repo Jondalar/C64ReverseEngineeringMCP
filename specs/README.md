@@ -6,12 +6,13 @@ Rules that govern how work is done are not specs: [`../DOCTRINE.md`](../DOCTRINE
 A new spec starts from [`_TEMPLATE.md`](_TEMPLATE.md): the problem first, then the scenarios that prove it solved, each with its test.
 
 Numbers are **shared with TRX64** (`../../TRX64/docs/internal/`) — one range, one registry.
-**Next free: 922.** (807 = TRX64's binary checkpoint ring, closed and archived there; 808 = TRX64's rewind
+**Next free: 925.** (922–923 are claimed on the C64RE branch `spec/923-c64u-native-rpc`.) (807 = TRX64's binary checkpoint ring, closed and archived there; 808 = TRX64's rewind
 transport, 809 = TRX64's marks and branches — both tracked on the TRX64 board. 808 has a C64RE-side
 ribbon on the existing scrub UI; 810 is C64RE's and is listed below.)
 
 | # | Spec | Status | What is left | Touched |
 |---|---|---|---|---|
+| 924 | 1570 and 1571 drives (`../TRX64/docs/internal/924-1570-1571-drives.md`) | PROPOSED (2026-12-21) — refining with the owner | The 1570/1571 as TRX64 boards of their own, ported from VICE exactly: 6502, two VIAs, CIA 6526, WD1770, 2 MHz, side select; D71/G71 mount and write-back; every door (daemon, FFI, monitor/CLI, C64RE runtime tools, checkpoints). Open: burst (a C64 has no fast serial; VICE has an opt-in mod), C64RE static D71, the 1571CR. | 2026-12-21 |
 | 921 | A D81 is read like a D64 (`921-a-d81-is-read-like-a-d64.md`) | BUILT and merged (2026-11-12), smoke-921 50/0, S8 done on the 4 Metal Dust disks | D81 parser (80×40, header 40/0, CBM partitions + subdirectories), `format: "d81"` through inspect/extract/custom-LUT, kind `d81` + registration (also loose in `input/`), geometry asked of the image instead of the 1541 table, sector allocation names unexplained data. Acceptance: the 4 Metal Dust D81s, by hand. | 2026-11-12 |
 | 919 | `.c64re` format 2: TRX64 writes what the board writes (TRX64 `docs/internal/919-c64re-format-2.md`) | BUILT, merged (2026-11-08) on TRX64 main; open: S12 on the board | Reads 1 and 2, writes only 2; own section 128 keeps a TRX64 dump exact; a board file loads with a report of what it lacks. Ring file: own spec later. | 2026-11-08 |
 | 920 | Turbo without the stalls: the VIC's own accesses still cost a turbo cycle (TRX64 `docs/internal/920-turbo-vic-slots.md`) | BUILT, merged (2026-11-09) on TRX64 main; open: position in the line checked by picture only, border colour differs in that picture | Measured on a C64 Ultimate (3.15): with `$D031` bit 7 at 47x and 63x a badline costs about 40 turbo cycles, a sprite line 4 per sprite; 0 at 40x and below. |
