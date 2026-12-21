@@ -82,8 +82,12 @@ try {
   a = await call("runtime_sandbox_run", { project_dir: dir, media_path: "hello.d71", steps: [...NATIVE, ...LOAD_AND_RUN("CROSS"), "Then $C000 is $43"] });
   check(ok(a), "1c CROSS (35/16 -> 36/16, 36/0) LOADed across the side boundary and ran: $C000 = $43", evid(a));
 
-  a = await call("runtime_sandbox_run", { project_dir: dir, media_path: "hello.d71", screen: true, steps: [...LOAD_AND_RUN("S2")] });
-  console.log(`  INFO  1d without U0>M1 the same side-2 LOAD answers: ${(/\?[A-Z ]+ERROR/.exec(a) ?? ["no error on screen"])[0]} (the drive is in 1541 mode until told otherwise; not a check)`);
+  // A 1571 comes out of reset in 1541 mode (1 MHz, side 0): its ROM switches only on the C128's fast-serial handshake or U0>M1,
+  // and a C64 never sends the handshake. So without U0>M1 a file on track 36 is out of reach — the ROM's own answer, deterministic.
+  a = await call("runtime_sandbox_run", { project_dir: dir, media_path: "hello.d71", screen: true, steps: [...LOAD_AND_RUN("S2"),
+    'I type "10 OPEN15,8,15:INPUT#15,A,B$,C,D:PRINT{QUOTE}ST={QUOTE};A;B$;C;D{RETURN}"', 'I type "RUN{RETURN}"', "I wait 300 frames"] });
+  const s1d = a.slice(a.indexOf("\nscreen:"));
+  check(/\?FILE NOT FOUND/.test(s1d) && /ST=\s*66\s*ILLEGAL TRACK OR SECTOR\s*36\s*1\b/i.test(s1d), "1d without U0>M1 the side-2 LOAD is out of reach: ?FILE NOT FOUND, status 66,ILLEGAL TRACK OR SECTOR,36,01 (1541 mode)", s1d.split("\n").filter((l) => /ERROR|ST=/.test(l)).map((l) => l.replace(/\|/g, "").trim()).join(" / ") || s1d.slice(0, 300));
 
   // 2
   a = await call("runtime_sandbox_run", { project_dir: dir, drive_type: "1571", steps: ['I insert the disk "hello.d71"', ...NATIVE, ...LOAD_AND_RUN("S2"), "Then $C000 is $42"] });
@@ -139,7 +143,7 @@ try {
   check(/ST= ?73 ?CBM DOS V3\.0 1571/i.test(scr(a)), "8 the status channel after the drive's reset: 73,CBM DOS V3.0 1571 (INPUT#15 on screen)", (/[^\n]*ST=[^\n]*/i.exec(scr(a)) ?? [scr(a).replace(/\|\s+\|\n/g, "").slice(0, 200)])[0]);
   a = await call("runtime_sandbox_run", { project_dir: dir, drive_type: "1570", screen: true, steps: ["I wait 300 frames",
     'I type "10 OPEN15,8,15:INPUT#15,A,B$,C,D:PRINT{QUOTE}ST={QUOTE};A;B${RETURN}"', 'I type "RUN{RETURN}"', "I wait 300 frames"] });
-  console.log(`  INFO  8b the 1570's status channel reads: ${(/ST=[^|]*/i.exec(scr(a)) ?? ["not on screen"])[0].trim()}`);
+  check(/ST= ?73 ?CBM DOS V3\.0 1570/i.test(scr(a)), "8b the 1570's status channel after the drive's reset: 73,CBM DOS V3.0 1570", (/ST=[^|]*/i.exec(scr(a)) ?? ["not on screen"])[0].trim());
 } catch (e) {
   check(false, "harness", e.message);
 } finally {
