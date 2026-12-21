@@ -12,7 +12,13 @@ export {
   SECTORS_PER_TRACK,
   TRACK_SPEED_ZONE,
   d64SystemSectors,
+  d71BlocksFree,
+  d71FreeSectors,
+  d71SectorsPerTrack,
+  d71SystemSectors,
   D64_LAYOUT,
+  D71_LAYOUT,
+  D71_TRACKS,
   extractFileFromChain,
   traceFileSectorChain,
   walkFileSectorChain,
@@ -23,12 +29,14 @@ export {
 } from "./base.js";
 
 export { D64Parser } from "./d64-parser.js";
+export { D71Parser } from "./d71-parser.js";
 export { D81Parser } from "./d81-parser.js";
 export { G64Parser } from "./g64-parser.js";
 export * from "./gcr.js";
 
 import type { DiskImage } from "./base.js";
 import { D64Parser } from "./d64-parser.js";
+import { D71Parser } from "./d71-parser.js";
 import { D81Parser } from "./d81-parser.js";
 import { G64Parser } from "./g64-parser.js";
 
@@ -42,8 +50,8 @@ import { G64Parser } from "./g64-parser.js";
 // VICE: src/diskimage/diskimage.c (probe order + dispatch),
 //       src/drive/driveimage.c:169-220 drive_image_attach().
 //
-// Probe order matches VICE: G64 / G71 magic header first, then D81 by size
-// (Spec 921), then D64 by size + BAM heuristic. P64 is recognised here only enough to fall
+// Probe order matches VICE: G64 / G71 magic header first, then D81 and D71 by
+// size (Specs 921, 924), then D64 by size + BAM heuristic. P64 is recognised here only enough to fall
 // through cleanly — the actual flux-level decoder is deferred per
 // OQ-413-2 (no in-scope title needs it; G64 covers all current
 // copy-protected disks).
@@ -56,6 +64,12 @@ export function createDiskParser(data: Uint8Array): DiskImage | null {
   // the D81 and the D64 do not overlap, so the order between them does not matter.
   if (D81Parser.isD81(data)) {
     return new D81Parser(data);
+  }
+
+  // Spec 924 D8: a D71 is its size too (349 696, or 351 062 with error bytes), and no other
+  // image has either.
+  if (D71Parser.isD71(data)) {
+    return new D71Parser(data);
   }
 
   if (D64Parser.isD64(data)) {
@@ -76,7 +90,7 @@ export function createDiskParser(data: Uint8Array): DiskImage | null {
 }
 
 export function isDiskImage(data: Uint8Array): boolean {
-  return G64Parser.isG64(data) || D81Parser.isD81(data) || D64Parser.isD64(data);
+  return G64Parser.isG64(data) || D81Parser.isD81(data) || D71Parser.isD71(data) || D64Parser.isD64(data);
 }
 
 // Spec 413 OQ-413-2 — P64 magic probe.

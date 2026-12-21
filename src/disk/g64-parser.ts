@@ -10,7 +10,11 @@ import {
   type DiskSystemSector,
   type SectorChainWalk,
   SECTORS_PER_TRACK,
+  D71_LAYOUT,
   d64SystemSectors,
+  d71BlocksFree,
+  d71SectorsPerTrack,
+  d71SystemSectors,
   extractFileFromChain,
   parseDirectory,
   walkFileSectorChain,
@@ -37,6 +41,11 @@ import {
 
 const G64_SIGNATURE = "GCR-1541";
 const G71_SIGNATURE = "GCR-1571";
+
+/** A G71 holds both sides: side 1 in half-track slots 0-83, side 2 from slot 84 (VICE's
+ *  DRIVE_HALFTRACKS_1571). Side 2 carries tracks 36-70. */
+const G71_SIDE2_FIRST_SLOT = 84;
+const G71_TRACKS = 70;
 
 const HEADER_SIGNATURE = 0x00;
 const HEADER_VERSION = 0x08;
@@ -215,6 +224,7 @@ function detectFillSignature(sectors: DecodedSector[]): string | undefined {
 export class G64Parser implements DiskImage {
   private readonly data: Uint8Array;
   private version = 0;
+  private g71 = false;
   private trackCount = 0;
   private maxTrackSize = 0;
   private readonly trackOffsets: number[] = [];
@@ -238,6 +248,7 @@ export class G64Parser implements DiskImage {
       throw new Error(`Invalid G64 signature: ${sig}`);
     }
 
+    this.g71 = sig === G71_SIGNATURE;
     this.version = this.data[HEADER_VERSION];
     this.trackCount = this.data[HEADER_TRACK_COUNT];
     this.maxTrackSize = this.data[HEADER_TRACK_SIZE] | (this.data[HEADER_TRACK_SIZE + 1] << 8);
@@ -263,8 +274,11 @@ export class G64Parser implements DiskImage {
   }
 
   private trackToSlotIndex(trackNum: number): number {
-    const slotIndex = Math.round((trackNum - 1) * 2);
-    const normalizedTrack = 1 + (slotIndex / 2);
+    // A G71's second side (tracks 36-70) starts at slot 84, not at the half-track after 35.
+    const slotIndex = this.g71 && trackNum >= 36 && trackNum < G71_TRACKS + 1
+      ? G71_SIDE2_FIRST_SLOT + Math.round((trackNum - 36) * 2)
+      : Math.round((trackNum - 1) * 2);
+    const normalizedTrack = this.slotIndexToTrack(slotIndex);
     if (Math.abs(normalizedTrack - trackNum) > 0.001) {
       throw new Error(`G64 track must be specified in 0.5 increments (for example 18 or 18.5). Received: ${trackNum}`);
     }
@@ -275,6 +289,7 @@ export class G64Parser implements DiskImage {
   }
 
   private slotIndexToTrack(slotIndex: number): number {
+    if (this.g71 && slotIndex >= G71_SIDE2_FIRST_SLOT) return 36 + ((slotIndex - G71_SIDE2_FIRST_SLOT) / 2);
     return 1 + (slotIndex / 2);
   }
 
@@ -381,7 +396,7 @@ export class G64Parser implements DiskImage {
     const walk = decodeGCRTrackDetailed(trackData);
     const decoded = walk.sectors;
     const expectedSectorCount = Number.isInteger(trackNum)
-      ? SECTORS_PER_TRACK[Math.floor(trackNum)]
+      ? this.sectorsPerTrack(Math.floor(trackNum))
       : undefined;
     const speedZone = this.resolveSpeedZone(slotIndex);
     const sectorCounts = new Map<number, number>();
@@ -777,7 +792,7 @@ export class G64Parser implements DiskImage {
       return this.sectorCache.get(cacheKey) ?? null;
     }
 
-    const maxSector = SECTORS_PER_TRACK[track];
+    const maxSector = this.sectorsPerTrack(track);
     if (!maxSector || sector < 0 || sector >= maxSector) {
       this.sectorCache.set(cacheKey, null);
       return null;
@@ -792,7 +807,7 @@ export class G64Parser implements DiskImage {
     // loader wrote. Prefer a CRC-valid decode, fall back to an invalid one. (The
     // header must still be GCR-decodable so we know which sector this is.)
     for (const decoded of sectors) {
-      if (decoded.track === track && decoded.sector === sector && decoded.data.length > 0) {
+      if (this.headerNamesTrack(decoded.track, track) && decoded.sector === sector && decoded.data.length > 0) {
         result = decoded.data;
         if (decoded.dataValid) break; // a valid decode wins; else keep as fallback
       }
@@ -800,7 +815,8 @@ export class G64Parser implements DiskImage {
 
     // Warm the cache for the whole track — bytes regardless of CRC.
     for (const decoded of sectors) {
-      const key = `${decoded.track}:${decoded.sector}`;
+      const named = this.g71 && track > 35 && decoded.track === track - 35 ? track : decoded.track;
+      const key = `${named}:${decoded.sector}`;
       if (!this.sectorCache.has(key) && decoded.data.length > 0) {
         this.sectorCache.set(key, decoded.data);
       }
@@ -811,7 +827,10 @@ export class G64Parser implements DiskImage {
   }
 
   getDirectory(): DiskDirectory {
-    return parseDirectory((t, s) => this.getSector(t, s));
+    const read = (t: number, s: number) => this.getSector(t, s);
+    if (!this.g71) return parseDirectory(read);
+    const blocksFree = d71BlocksFree(read);
+    return { ...parseDirectory(read, D71_LAYOUT), ...(blocksFree === undefined ? {} : { blocksFree }) };
   }
 
   extractFile(entry: DiskFileEntry, stripLoadAddress = false): Uint8Array | null {
@@ -826,23 +845,34 @@ export class G64Parser implements DiskImage {
     let maxFull = 0;
     for (let i = 0; i < this.trackOffsets.length; i += 1) {
       if ((this.trackOffsets[i] ?? 0) > 0) {
-        const fullTrack = Math.floor(i / 2) + 1;
+        const fullTrack = Math.floor(this.slotIndexToTrack(i));
         if (fullTrack > maxFull) maxFull = fullTrack;
       }
     }
-    return Math.max(maxFull, Math.floor(this.trackCount / 2));
+    return Math.max(maxFull, this.g71 ? 35 : Math.floor(this.trackCount / 2));
+  }
+
+  /** A header's track field names the track being read. On a G71's side 2 a disk formatted one
+   *  side at a time numbers it from 1 again (VICE's "two single sides"): that counts as well. */
+  private headerNamesTrack(headerTrack: number, track: number): boolean {
+    return headerTrack === track || (this.g71 && track > 35 && headerTrack === track - 35);
   }
 
   sectorsPerTrack(track: number): number {
-    return SECTORS_PER_TRACK[track] ?? 0;
+    return this.g71 ? d71SectorsPerTrack(track) : (SECTORS_PER_TRACK[track] ?? 0);
   }
 
   allocationTracks(): number {
-    return 35;
+    return this.g71 ? G71_TRACKS : 35;
+  }
+
+  /** True for a G71 (GCR-1571): both sides, 70 tracks. */
+  isG71(): boolean {
+    return this.g71;
   }
 
   systemSectors(): DiskSystemSector[] {
-    return d64SystemSectors((t) => this.sectorsPerTrack(t));
+    return this.g71 ? d71SystemSectors() : d64SystemSectors((t) => this.sectorsPerTrack(t));
   }
 
   walkFile(entry: DiskFileEntry): SectorChainWalk {

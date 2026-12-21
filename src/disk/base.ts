@@ -26,6 +26,9 @@ export interface DiskDirectory {
   /** The DOS version bytes of the header ("3D" on a 1581). Absent on a 1541 image: the
    *  parser reads none there. */
   dosType?: string;
+  /** Free blocks the way the DOS counts them (its BAM free counts, the directory track and a
+   *  1571's track 53 left out). Read only where the image has a layout that says so: a D71/G71. */
+  blocksFree?: number;
 }
 
 /** A sector the DOS itself owns (header, BAM, directory), with who owns it. */
@@ -242,6 +245,70 @@ export const D64_LAYOUT: DirectoryLayout = {
   maxTrack: 42,
   sectorsPerTrack: (t) => SECTORS_PER_TRACK[t] ?? 17,
 };
+
+/** Tracks of a 1571 image: side 1 is 1-35, side 2 is 36-70. */
+export const D71_TRACKS = 70;
+
+/** Sectors on `track` of a 1571 image (0 outside 1-70): side 2 repeats the 1541 zone table, track 36 = track 1. */
+export function d71SectorsPerTrack(track: number): number {
+  if (track < 1 || track > D71_TRACKS) return 0;
+  return SECTORS_PER_TRACK[track > 35 ? track - 35 : track] ?? 0;
+}
+
+/** The 1541 layout, with the second side's tracks believed too. The directory is still 18/1. */
+export const D71_LAYOUT: DirectoryLayout = {
+  ...D64_LAYOUT,
+  maxTrack: D71_TRACKS,
+  sectorsPerTrack: d71SectorsPerTrack,
+};
+
+/** A 1571's "blocks free": the BAM's free counts (18/0 $04+4n for side 1, $DD+(n-36) for side 2), without
+ *  tracks 18 and 53. A BAM that does not read gives undefined. */
+export function d71BlocksFree(getSector: (t: number, s: number) => Uint8Array | null): number | undefined {
+  const bam = getSector(18, 0);
+  if (!bam) return undefined;
+  let free = 0;
+  for (let track = 1; track <= D71_TRACKS; track += 1) {
+    if (track === 18 || track === 53) continue;
+    free += track <= 35 ? bam[0x04 + (track - 1) * 4]! : bam[0xdd + (track - 36)]!;
+  }
+  return free;
+}
+
+/** Track 53 holds the second side's bitmaps at 53/0 (35 tracks of 3 bytes from byte 0). */
+export const D71_BAM2: readonly [number, number] = [53, 0];
+
+/** The 1571 answer to `DiskImage.systemSectors`: a 1541's, plus the second side's BAM at 53/0. */
+export function d71SystemSectors(): DiskSystemSector[] {
+  return [
+    ...d64SystemSectors(d71SectorsPerTrack),
+    { track: D71_BAM2[0], sector: D71_BAM2[1], owner: "BAM", detail: "side 2 bitmaps" },
+  ];
+}
+
+/**
+ * Free sectors per track of a 1571 image, from its BAM, as a set of free sector numbers.
+ * Side 1: bitmaps at 18/0 $04+4n (track n, count byte then 3 bitmap bytes). Side 2: bitmaps at
+ * 53/0, 3 bytes per track from byte 0 (the free counts sit at 18/0 $DD-$FF). A set bit is free.
+ */
+export function d71FreeSectors(getSector: (t: number, s: number) => Uint8Array | null): Map<number, Set<number>> {
+  const out = new Map<number, Set<number>>();
+  const bam1 = getSector(18, 0);
+  const bam2 = getSector(D71_BAM2[0], D71_BAM2[1]);
+  for (let track = 1; track <= D71_TRACKS; track += 1) {
+    const bytes = track <= 35
+      ? bam1?.subarray(0x04 + (track - 1) * 4 + 1, 0x04 + (track - 1) * 4 + 4)
+      : bam2?.subarray((track - 36) * 3, (track - 36) * 3 + 3);
+    if (!bytes || bytes.length < 3) continue;
+    const bitmap = bytes[0]! | (bytes[1]! << 8) | (bytes[2]! << 16);
+    const free = new Set<number>();
+    for (let sector = 0; sector < d71SectorsPerTrack(track); sector += 1) {
+      if (bitmap & (1 << sector)) free.add(sector);
+    }
+    out.set(track, free);
+  }
+  return out;
+}
 
 export function parseDirectory(
   getSector: (t: number, s: number) => Uint8Array | null,

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, extname, resolve as resolvePath } from "node:path";
-import { createDiskParser, D81Parser, SECTORS_PER_TRACK, type DiskFileEntry } from "../disk/index.js";
+import { createDiskParser, D81Parser, d71FreeSectors, D71Parser, G64Parser, SECTORS_PER_TRACK, type DiskFileEntry } from "../disk/index.js";
 import { decodeGCRTrack } from "../disk/gcr.js";
 import { classifyArtifactInternal } from "./service.js";
 import { deriveCartridgeIdentity } from "./cartridge-identity.js";
@@ -427,7 +427,7 @@ export function buildProjectDashboardView(context: ViewBuildContext): ProjectDas
       .map((artifact) => deriveStageDescriptor(artifact)?.key)
       .filter((value): value is string => value !== undefined),
   );
-  const diskArtifacts = context.artifacts.filter((artifact) => artifact.kind === "g64" || artifact.kind === "d64" || artifact.kind === "d81" || artifact.role === "disk-manifest");
+  const diskArtifacts = context.artifacts.filter((artifact) => artifact.kind === "g64" || artifact.kind === "d64" || artifact.kind === "d81" || artifact.kind === "d71" || artifact.kind === "g71" || artifact.role === "disk-manifest");
   const latestCheckpoint = [...context.checkpoints].sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
   const recentTimeline = [...context.timeline].sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 12);
   const overview = [
@@ -803,7 +803,7 @@ export function buildDiskLayoutView(context: ViewBuildContext): DiskLayoutView {
   // sides, The Pawn → 2 sides), medium-agnostic. Never one-per-manifest, never 0
   // for a custom-GCR image with no CBM directory.
   const disks = context.artifacts
-    .filter((artifact) => artifact.kind === "g64" || artifact.kind === "d64" || artifact.kind === "d81")
+    .filter((artifact) => artifact.kind === "g64" || artifact.kind === "d64" || artifact.kind === "d81" || artifact.kind === "d71" || artifact.kind === "g71")
     .sort(compareByRelativePath)
     .map((imageArtifact) => {
       // Match a CBM directory manifest to THIS image: resolved-absolute
@@ -1139,6 +1139,9 @@ export function buildDiskLayoutView(context: ViewBuildContext): DiskLayoutView {
             bamFreePerTrack.set(firstTrack + n, free);
           }
         }
+      } else if (parser instanceof D71Parser || (parser instanceof G64Parser && parser.isG71())) {
+        // 1571 BAM: side 1 bitmaps at 18/0, side 2 bitmaps at 53/0.
+        for (const [track, free] of d71FreeSectors((t, sec) => parser.getSector(t, sec))) bamFreePerTrack.set(track, free);
       } else if (parser) {
         const bam = parser.getSector(18, 0);
         if (bam) {
