@@ -316,7 +316,7 @@ For each sub-region you identify within the segment:
 
   server.prompt(
     "disk_re_workflow",
-    "Triage and analyze C64 disk images (.d64/.g64). First clarify the user's goal, then choose between filesystem extraction and low-level protection/loader analysis.",
+    "Triage and analyze C64 disk images (.d64/.g64/.d71/.g71/.d81). First clarify the user's goal, then choose between filesystem extraction and low-level protection/loader analysis.",
     {
       image_path: z.string().describe("Path to the .d64 or .g64 image"),
     },

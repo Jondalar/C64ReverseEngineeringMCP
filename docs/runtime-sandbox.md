@@ -53,11 +53,19 @@ the same end cycle, registers and RAM, however many times and however busy the h
 daemon left to run on its own and paused by a call started every run at a different cycle:
 one case pressed up to 15 frames apart.)
 
-Drive 8 starts as a 1541. A medium that only fits a 1581 — a `.d81` — gets one: the
-runtime names the board it needs, and the sandbox switches drive 8 to it before opening
-the medium again (the same for `runtime_scene_reel`, and for a disk a step inserts).
-`"drive_type": "1581"` fits it from the start, for an empty drive or a D81 that only a
-later step inserts. A 1581 needs `dos1581-318045-02.bin` among the ROMs.
+Drive 8 starts as a 1541. A medium that only fits another board — a `.d81` (1581), a
+`.d71` or `.g71` (1571) — gets that board: the runtime names the board it needs, and the
+sandbox switches drive 8 to it before opening the medium again (the same for
+`runtime_scene_reel`, and for a disk a step inserts). `"drive_type"` takes `1541`, `1570`,
+`1571` or `1581` and fits it from the start, for an empty drive or a disk that only a later
+step inserts. A 1570 is single-sided: a `.d71` / `.g71` for a drive asked to be a 1570 is
+refused, in the sandbox and for a disk inserted later, with the 1571 named as the way out
+(the board is never changed behind a caller who asked for a 1570). A 1571 comes out of reset
+in 1541 mode, as on hardware: on a C64 its second side (tracks 36–70) answers
+`66,ILLEGAL TRACK OR SECTOR` until the program or a step sends `U0>M1` on the command
+channel (`OPEN15,8,15,"U0>M1":CLOSE15`). The ROMs are
+`dos1581-318045-02.bin`, `dos1571-310654-05.bin` and `dos1570-315090-01.bin` among the
+C64 ROMs.
 
 A `.prg` is loaded and started. One that loads at `$0801` behind a BASIC line gets
 `RUN:` typed for it; machine code without one takes `"run": "$C000"` and starts at that

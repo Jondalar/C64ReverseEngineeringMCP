@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { createDiskParser, type DiskFileEntry, type DiskImage, type SectorChainStatus, D81Parser, G64Parser } from "./disk/index.js";
+import { createDiskParser, type DiskFileEntry, type DiskImage, type SectorChainStatus, D71Parser, D81Parser, G64Parser } from "./disk/index.js";
 
 export type DiskFileOrigin = "kernal" | "custom";
 
@@ -65,7 +65,7 @@ function hexSlice(bytes: Uint8Array, start: number, end: number): string | undef
 
 export interface ExtractedDiskManifest {
   sourceImage: string;
-  format: "d64" | "g64" | "d81";
+  format: "d64" | "g64" | "d71" | "g71" | "d81";
   diskName: string;
   diskId: string;
   outputDir: string;
@@ -75,6 +75,8 @@ export interface ExtractedDiskManifest {
   noDos?: string;
   /** DOS version bytes of the header ("3D" on a 1581); absent on a 1541 image. */
   dosType?: string;
+  /** The DOS's own free-block count, where the image says (D71/G71). */
+  blocksFree?: number;
 }
 
 function sanitizeName(value: string): string {
@@ -103,8 +105,9 @@ function extensionForType(type: DiskFileEntry["type"]): string {
 }
 
 function formatOf(parser: DiskImage): ExtractedDiskManifest["format"] {
-  if (parser instanceof G64Parser) return "g64";
+  if (parser instanceof G64Parser) return parser.isG71() ? "g71" : "g64";
   if (parser instanceof D81Parser) return "d81";
+  if (parser instanceof D71Parser) return "d71";
   return "d64";
 }
 
@@ -125,6 +128,7 @@ export function readDiskDirectory(imagePath: string): ExtractedDiskManifest {
     diskId: directory.id,
     ...(directory.noDos ? { noDos: directory.noDos } : {}),
     ...(directory.dosType ? { dosType: directory.dosType } : {}),
+    ...(directory.blocksFree !== undefined ? { blocksFree: directory.blocksFree } : {}),
     outputDir: "",
     manifestPath: "",
     files: directory.files.map((entry, index): ExtractedDiskFile => {
@@ -217,6 +221,7 @@ export function extractDiskImage(imagePath: string, outputDir: string): Extracte
     diskName: directory.name,
     diskId: directory.id,
     ...(directory.dosType ? { dosType: directory.dosType } : {}),
+    ...(directory.blocksFree !== undefined ? { blocksFree: directory.blocksFree } : {}),
     fileCount: files.length,
     files,
   };
@@ -229,6 +234,7 @@ export function extractDiskImage(imagePath: string, outputDir: string): Extracte
     diskName: directory.name,
     diskId: directory.id,
     ...(directory.dosType ? { dosType: directory.dosType } : {}),
+    ...(directory.blocksFree !== undefined ? { blocksFree: directory.blocksFree } : {}),
     outputDir,
     manifestPath,
     files,

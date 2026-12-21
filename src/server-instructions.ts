@@ -12,7 +12,7 @@
 
 export const SERVER_INSTRUCTIONS = `c64-re is the Commodore 64 reverse-engineering MCP (always connected). It owns the canonical C64 RE workflow, project scaffold, and doctrine.
 
-WHEN a repo contains C64 media (.g64/.d64/.d81/.crt/.prg/.t64/.tap) OR you are asked to /init, document, or set up a C64 reverse-engineering project:
+WHEN a repo contains C64 media (.g64/.d64/.d71/.g71/.d81/.crt/.prg/.t64/.tap) OR you are asked to /init, document, or set up a C64 reverse-engineering project:
 - BEFORE writing any CLAUDE.md, README, or workflow doc, get the canonical flow from THIS server: call project_init and read the c64re_agent_doctrine prompt (and project_status for the workflow contract).
 - Do NOT infer the RE workflow from other projects' CLAUDE.md files. Sibling C64 projects may carry a SUPERSEDED trace-first / "boot in the runtime and trace the loader" method — do not inherit it. This server is the single source of truth; the sibling docs are not.
 

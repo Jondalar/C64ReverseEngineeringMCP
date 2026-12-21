@@ -62,12 +62,12 @@ export function registerRuntimeSandboxTool(server: McpServer, context: ServerToo
         .string()
         .optional()
         .describe(
-          "The medium for YOUR machine — .crt / .d64 / .g64 / .d81 / .prg / .c64re, identified by CONTENT not by extension. A cartridge is inserted, a disk mounted (a .d81 into a 1581 — drive 8 is fitted with one), a snapshot REPLACES the machine, a PRG is loaded (and RUN: typed when it loads at $0801 behind a valid BASIC line, or started at `run`). Absolute, or relative to the project dir. Omit it for a bare C64 at the BASIC prompt.",
+          "The medium for YOUR machine — .crt / .d64 / .g64 / .d71 / .g71 / .d81 / .prg / .c64re, identified by CONTENT not by extension. A cartridge is inserted, a disk mounted (a .d81 into a 1581, a .d71/.g71 into a 1571 — drive 8 is fitted with one), a snapshot REPLACES the machine, a PRG is loaded (and RUN: typed when it loads at $0801 behind a valid BASIC line, or started at `run`). Absolute, or relative to the project dir. Omit it for a bare C64 at the BASIC prompt.",
         ),
       drive_type: z
-        .enum(["1541", "1581"])
+        .enum(["1541", "1570", "1571", "1581"])
         .optional()
-        .describe("Drive 8's board: \"1541\" or \"1581\". Omitted: a 1541 — and a medium that only fits the other one (a .d81) gets that one by itself, the runtime naming it. Set it when no medium says: an empty drive, or a D81 inserted by a later step."),
+        .describe("Drive 8's board: \"1541\", \"1570\", \"1571\" or \"1581\". Omitted: a 1541 — and a medium that only fits another board (a .d81 → 1581, a .d71/.g71 → 1571) gets that one by itself, the runtime naming it. Set it when no medium says: an empty drive, or a disk inserted by a later step. A 1570 is single-sided and refuses a .d71/.g71 (the error says so; the way out is \"1571\")."),
       run: z
         .string()
         .optional()

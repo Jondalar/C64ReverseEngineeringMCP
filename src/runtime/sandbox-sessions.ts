@@ -60,6 +60,8 @@ interface Live {
   budgetTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   captures: Set<string>;
+  /** The drive board the caller asked for (a 1570 stays one: a D71/G71 mounted later is refused, not re-boarded). */
+  askedBoard?: DriveBoard;
   /** A script over this lifecycle (a one-shot run, a reel, a search): not listed, not counted against the limit, not ended by a tool. */
   script: boolean;
   finishing?: Promise<EndInfo>;
@@ -189,7 +191,7 @@ export async function startSandboxSession(o: StartSandboxOptions): Promise<Start
   }
   entry = {
     id, box, rec: { ...rec, port: box.port }, recFile, startedMs, budgetMs, idleMs,
-    lastActivity: Date.now(), inflight: 0, captures: new Set(), script,
+    lastActivity: Date.now(), inflight: 0, captures: new Set(), script, askedBoard: o.driveType,
   };
   writeJsonAtomic(recFile, entry.rec);
   live.set(id, entry);
@@ -418,7 +420,7 @@ export async function mountSandboxMedium(id: string, path: string, via: "open" |
   const e = live.get(id);
   if (!e) throw await lookupError(id);
   const call = sandboxCall(id) as Parameters<typeof mountMedium>[0];
-  const r = await mountMedium(call, path, via, log);
+  const r = await mountMedium(call, path, via, log, e.askedBoard);
   if (!r.parked) log.push("NOTE: the machine ran on past the stops armed for the medium, so the clock after this is not reproducible");
   return r;
 }

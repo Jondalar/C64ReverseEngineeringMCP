@@ -84,7 +84,7 @@ export interface SandboxScriptOptions {
 }
 
 export interface SandboxRunOptions extends SandboxScriptOptions, InputOffsetOptions {
-  /** The medium for YOUR machine — .crt / .d64 / .g64 / .d81 / .prg / .c64re. */
+  /** The medium for YOUR machine — .crt / .d64 / .g64 / .d71 / .g71 / .d81 / .prg / .c64re. */
   mediaPath?: string;
   /** A PRG's entry: start there after the load instead of typing RUN. */
   run?: number;

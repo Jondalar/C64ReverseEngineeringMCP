@@ -88,6 +88,8 @@ export const ArtifactKindSchema = z.enum([
   "d64",
   "g64",
   "d81",
+  "d71",
+  "g71",
   "raw",
   "analysis-run",
   "report",

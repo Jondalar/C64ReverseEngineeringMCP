@@ -23,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { joinChunks, screenShows, SCREEN_COLS, SCREEN_ROWS } from "../project-knowledge/region.js";
 import { describeMachine, machineIdentity, type MachineIdentity } from "../runtime/machine-model.js";
 import { runUntil, type WireCall } from "../runtime/run-until.js";
-import { openFittingDrive, setDriveBoard, type DriveBoard } from "./drive-board.js";
+import { openFittingDrive, refuseOneSided, setDriveBoard, type DriveBoard } from "./drive-board.js";
 import { requireProbeRuntime } from "./frame-probe.js";
 
 const BOOT_FRAMES_MAX = 400;
@@ -168,6 +168,8 @@ export interface BootOptions {
 export async function bootSandbox(call: Call, opts: BootOptions): Promise<BootResult> {
   const log: string[] = [];
   const mode = opts.mode ?? "basic";
+  // a 1570 that was asked for refuses a D71/G71 before the daemon is touched
+  refuseOneSided(opts.driveType, opts.mediaPath);
   const state = (): Promise<MachineState> => call<MachineState>("session/state");
   await powerCycleToVector(call);
   let st = await state();
@@ -226,6 +228,7 @@ export async function bootSandbox(call: Call, opts: BootOptions): Promise<BootRe
           opts.mountVia === "mount" ? "media/mount" : "media/open",
           opts.run == null || opts.mountVia === "mount" ? { path: mediaPath } : { path: mediaPath, run: opts.run }),
       log,
+      opts.driveType,
     ));
     const knowsRun = opened != null && "run" in opened;
     if (opts.run != null && opts.mountVia !== "mount" && (!knowsRun || opened.run !== opts.run)) {
@@ -282,11 +285,12 @@ export async function bootSandbox(call: Call, opts: BootOptions): Promise<BootRe
  * schedule. The machine is left STOPPED, as a disk door leaves it and as `throughDoor` leaves one that runs.
  */
 export async function mountMedium(
-  call: Call, path: string, via: "open" | "mount", log: string[],
+  call: Call, path: string, via: "open" | "mount", log: string[], asked?: DriveBoard,
 ): Promise<{ parked: boolean }> {
+  refuseOneSided(asked, path);
   const here = (await call<MachineState>("session/state")).cpu.pc;
   const { parked } = await throughDoor(call, [here, ...resetStands(path)], () => openFittingDrive(
-    call, () => call(via === "mount" ? "media/mount" : "media/open", { path }), log));
+    call, () => call(via === "mount" ? "media/mount" : "media/open", { path }), log, asked));
   return { parked };
 }
 

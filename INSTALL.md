@@ -59,6 +59,8 @@ exactly these:
 | `chargen-901225-01.bin` | the C64 (required) |
 | `dos1541-325302-01+901229-05.bin` (or `1541.bin`) | a working 1541 drive |
 | `dos1581-318045-02.bin` (or `1581.bin` / `1581.rom`) | a 1581 drive (`.d81`), optional |
+| `dos1571-310654-05.bin` | a 1571 drive (`.d71` / `.g71`), optional |
+| `dos1570-315090-01.bin` | a 1570 drive (single-sided; refuses `.d71` / `.g71`), optional |
 
 **6. A project folder, connected to Claude Code.** Make an empty folder (put your disk or
 cartridge image in it if you have one) and write its `.mcp.json`:
@@ -233,6 +235,11 @@ The daemon also looks beside its own executable, so a `roms/` directory next to
 A 1581 (for `.d81` media) needs its DOS ROM in the same directory, as
 `dos1581-318045-02.bin` (`1581.bin` and `1581.rom` are accepted too). Without it a drive
 fitted as a 1581 runs no DOS.
+
+A 1571 (for `.d71` / `.g71` media) needs `dos1571-310654-05.bin` and a 1570 needs
+`dos1570-315090-01.bin`, both in the same directory (32 KiB each, as VICE ships them). The
+1570 is single-sided and refuses a double-sided image. Without its ROM a drive fitted as
+either board runs no DOS.
 
 ---
 

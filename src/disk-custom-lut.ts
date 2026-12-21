@@ -236,7 +236,7 @@ export function extractDiskCustomLut(opts: CustomLutOptions): CustomLutExtractRe
   }
 
   const manifestPath = join(opts.outputDir, "manifest.json");
-  let manifest: Partial<ExtractedDiskManifest> & { files?: ExtractedDiskFile[]; sourceImage?: string; format?: "d64" | "g64" | "d81" } = {};
+  let manifest: Partial<ExtractedDiskManifest> & { files?: ExtractedDiskFile[]; sourceImage?: string; format?: "d64" | "g64" | "d71" | "g71" | "d81" } = {};
   if (existsSync(manifestPath)) {
     try {
       manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -322,7 +322,7 @@ export interface DiskSectorAllocationResult {
   diskName?: string;
   diskId?: string;
   totalSectors: number;
-  /** Tracks the accounting covers (35 on a 1541 image, 80 on a 1581). */
+  /** Tracks the accounting covers (35 on a 1541 image, 70 on a 1571, 80 on a 1581). */
   tracks: number;
   ownership: DiskSectorOwnership[];
   overlapsCount: number;

@@ -53,13 +53,13 @@ export function registerRuntimeSandboxSessionTools(server: McpServer, context: S
         `REQUIRED. How long the sandbox may live, in minutes (above 0, at most ${MAX_BUDGET_MINUTES}; 30 is a working session). At this age it ends ITSELF, ` +
         "whether or not anyone is still using it — that, with the idle limit and the owner check, is what makes starting one safe."),
       media_path: z.string().optional().describe(
-        "The medium to put in — .crt / .d64 / .g64 / .d81 / .prg / .c64re, identified by CONTENT. Absolute, or relative to the project. " +
+        "The medium to put in — .crt / .d64 / .g64 / .d71 / .g71 / .d81 / .prg / .c64re, identified by CONTENT. Absolute, or relative to the project. " +
         "A cartridge is inserted, a disk mounted, a snapshot REPLACES the machine, a PRG is loaded (and RUN when it loads at $0801 behind a BASIC line, " +
         "or started at `run`). Mounted as a COPY; omit it for a bare C64 at the BASIC prompt."),
       model: z.string().optional().describe(
         "Which C64 this machine is — c64-pal, c64-ntsc, c64-paln. Omitted: the project's model (project_init machine_model), else PAL. Chosen before switch-on."),
-      drive_type: z.enum(["1541", "1581"]).optional().describe(
-        "Drive 8's board. Omitted: a 1541, and a medium that only fits the other one (a .d81) gets that one by itself."),
+      drive_type: z.enum(["1541", "1570", "1571", "1581"]).optional().describe(
+        "Drive 8's board: 1541, 1570, 1571 or 1581. Omitted: a 1541, and a medium that only fits another board (a .d81 → 1581, a .d71/.g71 → 1571) gets that one by itself. A 1570 is single-sided and refuses a .d71/.g71 (the way out is 1571)."),
       run: z.string().optional().describe(
         "For a PRG: start it at this address after the load instead of typing RUN — \"$0840\", \"0x0840\" or \"0840\"."),
       idle_minutes: z.number().optional().describe(

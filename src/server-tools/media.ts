@@ -28,7 +28,7 @@ function diskDefaultOutputDir(projectDir: string, imagePath: string): string {
 function recordDiskSubstrate(
   projectDir: string,
   imageAbs: string,
-  manifest: { diskName: string; diskId: string; files: readonly unknown[]; format?: "d64" | "g64" | "d81" },
+  manifest: { diskName: string; diskId: string; files: readonly unknown[]; format?: "d64" | "g64" | "d71" | "g71" | "d81" },
   recordedBy: string,
   override?: "standard-gcr" | "custom-gcr" | "weak-bits" | "mixed" | "unknown",
 ): string | undefined {
@@ -48,18 +48,19 @@ function recordDiskSubstrate(
       return `${rec.substrate} (manual override)`;
     }
     const dosReadable = manifest.files.length > 0 && manifest.diskName !== "UNTITLED";
-    // A D64 or D81 is a sector image: a D64 is standard GCR by construction, a D81 has no GCR at
-    // all (MFM), and a data disk without a directory is read by its own loader from those same
-    // sectors — a static depack, never a custom-GCR candidate. Only a G64 can carry custom GCR.
+    // A D64, D71 or D81 is a sector image: a D64/D71 is standard GCR by construction, a D81 has no
+    // GCR at all (MFM), and a data disk without a directory is read by its own loader from those same
+    // sectors — a static depack, never a custom-GCR candidate. Only a G64/G71 can carry custom GCR.
     const d81 = manifest.format === "d81";
-    const sectorImage = manifest.format === "d64" || d81;
+    const d71 = manifest.format === "d71";
+    const sectorImage = manifest.format === "d64" || d71 || d81;
     const standard = dosReadable || sectorImage;
     const rec = svc.recordSubstrateVerdict(key, {
       substrate: standard ? "standard-gcr" : "custom-gcr",
       evidence: dosReadable
         ? `standard DOS directory parsed at ${d81 ? "40/0 (1581 MFM sector image)" : "18/0"} (${manifest.files.length} files)`
         : sectorImage
-          ? `${d81 ? "D81 (1581 MFM)" : "D64"} sector image without a DOS directory: a data disk read by its own loader from standard sectors`
+          ? `${d81 ? "D81 (1581 MFM)" : d71 ? "D71" : "D64"} sector image without a DOS directory: a data disk read by its own loader from standard sectors`
           : `no standard BAM/directory at 18/0 (custom-GCR candidate)`,
       source: "auto",
       recordedBy,
@@ -209,10 +210,10 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
 
   server.tool(
     "inspect_disk",
-    "List the directory of a D64/G64/D81 image WITHOUT extracting. Use for a quick peek at what a disk holds. Not to write files (use extract_disk) or for memory-range facts (use inspect_address_range). Inputs: image path. Returns: file list (name, type, size).",
+    "List the directory of a D64/G64/D71/G71/D81 image WITHOUT extracting. Use for a quick peek at what a disk holds. Not to write files (use extract_disk) or for memory-range facts (use inspect_address_range). Inputs: image path. Returns: file list (name, type, size).",
     {
       project_dir: z.string().optional().describe("Project root directory. When omitted, resolved by walking up from image_path to knowledge/phase-plan.json."),
-      image_path: z.string().describe("Path to the .d64, .g64 or .d81 image"),
+      image_path: z.string().describe("Path to the .d64, .g64, .d71, .g71 or .d81 image"),
       substrate_override: z.enum(["standard-gcr", "custom-gcr", "weak-bits", "mixed", "unknown"]).optional()
         .describe("Tier 2 runtime-discipline override: record the medium's true substrate after READING the drivecode (docs/runtime-discipline-gate-plan.md). Use when the auto-parse is wrong — e.g. a standard directory but the payload lives in custom-GCR tracks: pass 'custom-gcr' to unlock the loader-lens runtime door. A 'manual' verdict outranks the auto BAM-parse. Omit for a plain read-only peek."),
     },
@@ -236,6 +237,7 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
           ...manifest.files.map((file) =>
             `${String(file.index + 1).padStart(2, "0")}. ${file.name} (${file.type}) - ${file.sizeSectors} blocks @ ${file.track}/${file.sector}`,
           ),
+          ...(manifest.blocksFree !== undefined ? [`${manifest.blocksFree} blocks free.`] : []),
         ];
         return { content: [{ type: "text" as const, text: lines.join("\n") }] };
       } catch (error) {
@@ -250,10 +252,10 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
 
   server.tool(
     "extract_disk",
-    "Extract files from a D64/G64/D81 image into the project and write manifest.json. Use to get bytes off a disk image. Not for cartridges (use extract_crt) or to just peek the directory (use inspect_disk). Inputs: image path, project dir. Returns: extracted files + manifest.",
+    "Extract files from a D64/G64/D71/G71/D81 image into the project and write manifest.json. Use to get bytes off a disk image. Not for cartridges (use extract_crt) or to just peek the directory (use inspect_disk). Inputs: image path, project dir. Returns: extracted files + manifest.",
     {
       project_dir: z.string().optional().describe("Project root directory. When omitted, resolved by walking up from image_path to knowledge/phase-plan.json."),
-      image_path: z.string().describe("Path to the .d64, .g64 or .d81 image"),
+      image_path: z.string().describe("Path to the .d64, .g64, .d71, .g71 or .d81 image"),
       output_dir: z.string().optional().describe("Output directory (default: analysis/disk/<image-name>)"),
     },
     async ({ project_dir, image_path, output_dir }) => {
@@ -420,7 +422,7 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
           lut_sector: args.lut_sector,
           payload_format: args.payload_format,
         },
-        inputs: [{ path: imageAbs, kind: /\.d81$/i.test(imageAbs) ? "d81" : /\.g64$/i.test(imageAbs) ? "g64" : "d64", scope: "input", role: "disk-image", producedByTool: "extract_disk_custom_lut" } as never],
+        inputs: [{ path: imageAbs, kind: /\.d81$/i.test(imageAbs) ? "d81" : /\.d71$/i.test(imageAbs) ? "d71" : /\.g71$/i.test(imageAbs) ? "g71" : /\.g64$/i.test(imageAbs) ? "g64" : "d64", scope: "input", role: "disk-image", producedByTool: "extract_disk_custom_lut" } as never],
         outputs: [{ path: result.manifestPath, kind: "manifest", scope: "generated", role: "disk-manifest", format: "json", producedByTool: "extract_disk_custom_lut" } as never],
       });
       if (reg.runPath) lines.push(`Knowledge run: ${reg.runPath}`);
@@ -452,7 +454,7 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
 
   server.tool(
     "disk_sector_allocation",
-    "Report per-track/sector ownership for an extracted disk — system (header/BAM/dir), kernal file, custom file, unclaimed zero-filled padding, orphan data (unexplained bytes, never free) — and flag overlaps. Works on D64/G64 (35 tracks) and D81 (80 x 40). Use to understand a disk's layout or find hidden/orphan data. Not for the file list (use inspect_disk) or extraction (use extract_disk). Inputs: extracted manifest. Returns: T/S ownership map + overlaps.",
+    "Report per-track/sector ownership for an extracted disk — system (header/BAM/dir), kernal file, custom file, unclaimed zero-filled padding, orphan data (unexplained bytes, never free) — and flag overlaps. Works on D64/G64 (35 tracks), D71/G71 (70 tracks, both sides) and D81 (80 x 40). Use to understand a disk's layout or find hidden/orphan data. Not for the file list (use inspect_disk) or extraction (use extract_disk). Inputs: extracted manifest. Returns: T/S ownership map + overlaps.",
     {
       project_dir: z.string().optional(),
       image_path: z.string(),
@@ -548,7 +550,7 @@ export function registerMediaTools(server: McpServer, context: ServerToolContext
 
   server.tool(
     "suggest_disk_lut_sector",
-    "Use to heuristically scan every sector of a disk image and rank candidates by how plausibly they serve as a fixed-stride loader LUT — run this first when you do not yet know which sector a custom loader reads its file table from. Not for DOS-directory inspection (use inspect_disk) or for extracting payloads once you know the LUT location (use extract_disk_custom_lut). Inputs: absolute or project-relative disk image path (.d64, .g64 or .d81). Returns: ranked candidate list; does not write any artifact.",
+    "Use to heuristically scan every sector of a disk image and rank candidates by how plausibly they serve as a fixed-stride loader LUT — run this first when you do not yet know which sector a custom loader reads its file table from. Not for DOS-directory inspection (use inspect_disk) or for extracting payloads once you know the LUT location (use extract_disk_custom_lut). Inputs: absolute or project-relative disk image path (.d64, .g64, .d71, .g71 or .d81). Returns: ranked candidate list; does not write any artifact.",
     {
       project_dir: z.string().optional(),
       image_path: z.string(),

@@ -357,6 +357,8 @@
     "smoke:d64-no-bam": "node scripts/smoke-d64-no-bam.mjs",
     "smoke:891": "node scripts/ensure-built.mjs mcp && node scripts/smoke-891-folder-device.mjs",
     "smoke:921": "node scripts/ensure-built.mjs mcp && node scripts/smoke-921-d81.mjs",
+    "smoke:924-d71": "node scripts/ensure-built.mjs mcp && node scripts/smoke-924-d71.mjs",
+    "smoke:924-drive": "node scripts/ensure-built.mjs mcp && node scripts/smoke-924-drive.mjs",
     "smoke:boot-stage-payload": "node scripts/smoke-boot-stage-payload.mjs"
   },
   "dependencies": {

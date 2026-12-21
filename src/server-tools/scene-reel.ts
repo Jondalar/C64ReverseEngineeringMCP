@@ -97,9 +97,9 @@ export function registerSceneReelTool(server: McpServer, context: ServerToolCont
         .optional()
         .describe("Give each input step its own offset inside the frame, derived from this seed and the step's index — the same seed gives the same reel. Not together with input_offset_cycles."),
       drive_type: z
-        .enum(["1541", "1581"])
+        .enum(["1541", "1570", "1571", "1581"])
         .optional()
-        .describe("Drive 8's board: \"1541\" or \"1581\". Omitted: a 1541 — and a medium that only fits the other one (a .d81) gets that one by itself, the runtime naming it. Set it when no medium says: an empty drive, or a D81 inserted by a later step."),
+        .describe("Drive 8's board: \"1541\", \"1570\", \"1571\" or \"1581\". Omitted: a 1541 — and a medium that only fits another board (a .d81 → 1581, a .d71/.g71 → 1571) gets that one by itself, the runtime naming it. Set it when no medium says: an empty drive, or a disk inserted by a later step. A 1570 is single-sided and refuses a .d71/.g71 (the error says so; the way out is \"1571\")."),
     },
     safeHandler("runtime_scene_reel", async (args) => {
       const {

@@ -562,7 +562,7 @@ export function registerAgentWorkflowTools(server: McpServer, ctx: ServerToolCon
         const emptyWorkspace = status.counts.artifacts === 0 && reg.totalCandidates === 0;
         if (emptyWorkspace) {
           lines.push(`○ Empty workspace — no artifacts registered yet and no media found to inventory.`);
-          lines.push(`  Add media (.d64/.g64/.crt/.prg) to the project, then run project_inventory_sync to register and import them.`);
+          lines.push(`  Add media (.d64/.g64/.d71/.g71/.d81/.crt/.prg) to the project, then run project_inventory_sync to register and import them.`);
         } else {
           lines.push(`✓ Filesystem and artifact store are in sync (${status.counts.artifacts} artifacts, ${reg.totalCandidates} media candidates scanned).`);
         }

@@ -41,7 +41,7 @@ import { join } from "node:path";
 
 /** The extensions the walk counts under `input/` — the user's drop zone for source media. Documents, images and
  *  archives lying there are not registration debt; a media file no pattern covers is. */
-export const INPUT_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([".prg", ".d64", ".g64", ".d81", ".crt", ".t64", ".tap", ".bin"]);
+export const INPUT_MEDIA_EXTENSIONS: ReadonlySet<string> = new Set([".prg", ".d64", ".g64", ".d81", ".d71", ".g71", ".crt", ".t64", ".tap", ".bin"]);
 
 export const INVENTORY_PATTERNS_FILE = "knowledge/inventory-patterns.json";
 
@@ -50,7 +50,7 @@ export const INVENTORY_PATTERNS_FILE = "knowledge/inventory-patterns.json";
 // tool can share one list without a cycle (registration → registration-delta →
 // inventory-patterns).
 export const INVENTORY_KIND_VALUES = [
-  "prg", "crt", "d64", "g64", "d81", "raw",
+  "prg", "crt", "d64", "g64", "d81", "d71", "g71", "raw",
   "analysis-run", "report", "generated-source",
   "manifest", "extract", "preview", "listing",
   "trace", "view-model", "checkpoint", "other",
@@ -289,6 +289,8 @@ const KIND_BY_EXT: Record<string, InventoryKind> = {
   d64: "d64",
   g64: "g64",
   d81: "d81",
+  d71: "d71",
+  g71: "g71",
   bin: "raw",
   asm: "generated-source",
   tas: "generated-source",
@@ -318,7 +320,7 @@ const ROLE_BY_EXT: Record<string, string> = {
 // The roles the default `input/` patterns (registration.ts DEFAULT_PATTERNS) give source media. .t64, .tap
 // and .bin have no source role anywhere in the project model, so an input file of those types gets none.
 const INPUT_ROLE_BY_EXT: Record<string, string> = {
-  prg: "source-prg", d64: "source-disk", g64: "source-disk", d81: "source-disk", crt: "source-cart",
+  prg: "source-prg", d64: "source-disk", g64: "source-disk", d81: "source-disk", d71: "source-disk", g71: "source-disk", crt: "source-cart",
 };
 
 const FORMAT_BY_EXT: Record<string, string> = {

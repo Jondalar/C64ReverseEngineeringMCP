@@ -107,6 +107,10 @@ function inferKind(relPath: string): Parameters<ProjectKnowledgeService["saveArt
       return "g64";
     case ".d81":
       return "d81";
+    case ".d71":
+      return "d71";
+    case ".g71":
+      return "g71";
     case ".bin":
     case ".raw":
       return "raw";
