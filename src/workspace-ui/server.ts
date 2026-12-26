@@ -7,6 +7,7 @@ import { ProjectKnowledgeService } from "../project-knowledge/service.js";
 import { addressOfRef, claimantsCard, edgesWalk, nodeCard, overview as graphOverview, resolveRef, shortestPath, subgraph as graphSubgraph, SubgraphNotFound, type EdgeKind, type Focus, type OriginFilter } from "../knowledge-graph/cards.js";
 import { formatEdges, formatFind, formatNode, formatOverview, formatPath, formatSubgraph } from "../knowledge-graph/format.js";
 import { Graph } from "../knowledge-graph/query.js";
+import { RequestRefused, UI_BIND_HOST, isLoopbackHost, pathInside, refuseForeignRequest, requireInside, servedProject } from "./request-guard.js";
 import { resolveProjectDir } from "./resolve-project-dir.js";
 import { persistInspectEvidence } from "./inspect-evidence-persist.js";
 import { persistAssetJoin } from "./asset-join-persist.js";
@@ -126,7 +127,6 @@ function jsonResponse(status: number, payload: unknown): ServerReply {
     body: `${JSON.stringify(payload)}\n`,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store",
     },
   };
@@ -138,7 +138,6 @@ function textResponse(status: number, body: string | Buffer, contentType = "text
     body,
     headers: {
       "Content-Type": contentType,
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store",
     },
   };
@@ -206,7 +205,6 @@ function sendWorkspaceSnapshot(req: import("node:http").IncomingMessage, res: im
   }
   const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
     // revalidate every time: the ETag answers "unchanged" without a body
     "Cache-Control": "no-cache",
     ETag: entry.etag,
@@ -252,20 +250,12 @@ function mimeType(path: string): string {
 function safeStaticPath(root: string, requestPath: string): string | undefined {
   const cleanPath = requestPath === "/" ? "/index.html" : requestPath;
   const normalized = normalize(cleanPath).replace(/^(\.\.[/\\])+/, "");
-  const fullPath = resolve(root, `.${normalized}`);
-  if (!fullPath.startsWith(root)) {
-    return undefined;
-  }
-  return fullPath;
+  return pathInside(root, `.${normalized}`);
 }
 
 function safeProjectPath(root: string, requestPath: string): string | undefined {
   const normalized = normalize(requestPath).replace(/^(\.\.[/\\])+/, "");
-  const fullPath = resolve(root, normalized);
-  if (!fullPath.startsWith(root)) {
-    return undefined;
-  }
-  return fullPath;
+  return pathInside(root, normalized);
 }
 
 interface MarkdownDocEntry {
@@ -407,30 +397,43 @@ function probeRuntimeWs(timeoutMs = 800): Promise<boolean> {
 // reason). With the emulator selected nothing below changes anything a page sees.
 process.env.C64RE_PROCESS_ROLE ??= "the workbench";
 
-const server = createServer((req, res) => {
-  const requestUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+/** The project a request names, which can only be the served one (request-guard.ts). */
+function projectOf(requested: unknown): string {
+  return servedProject(options.projectDir, requested, () => {
+    try {
+      const record = JSON.parse(readFileSync(join(options.projectDir, "knowledge", "project.json"), "utf8")) as { rootPath?: unknown };
+      return typeof record.rootPath === "string" ? record.rootPath : undefined;
+    } catch { return undefined; }
+  });
+}
 
+function failureStatus(error: unknown, otherwise = 500): number {
+  return error instanceof RequestRefused ? 403 : otherwise;
+}
+
+const server = createServer((req, res) => {
+  let requestUrl: URL;
+  try { requestUrl = new URL(req.url ?? "/", "http://127.0.0.1"); }
+  catch { send(res, jsonResponse(400, { error: "bad request URL" })); return; }
+
+  const refused = refuseForeignRequest(req);
+  if (refused) { send(res, jsonResponse(403, { error: refused })); return; }
+
+  // No CORS headers anywhere: the page is served from here (or proxied by Vite), so nothing needs them.
   if (req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
-    });
+    res.writeHead(204, { Allow: "GET, POST, DELETE, OPTIONS" });
     res.end();
     return;
   }
 
-  // Spec 902 D6 — the way to ask this server to end where a signal is a hard kill (Windows). The
-  // server listens on every interface, so the request has to be local in three ways at once: the
-  // peer is loopback, the Host is loopback (a DNS-rebinding page names its own host), and it carries
-  // a header a page cannot add cross-origin (the preflight above refuses everything but GET).
+  // Checked once for every route, before any of them looks at it; a body's projectDir is checked where it is parsed.
+  try { projectOf(requestUrl.searchParams.get("projectDir")); }
+  catch (error) { send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) })); return; }
+
+  // Spec 902 D6 — the way to ask this server to end where a signal is a hard kill (Windows). On top of
+  // the checks above it needs a header a page cannot add cross-origin.
   if (requestUrl.pathname === UI_SHUTDOWN_PATH) {
-    const peer = req.socket.remoteAddress ?? "";
-    const loopback = (h: string) => /^(127\.\d+\.\d+\.\d+|localhost|\[?::1\]?|::ffff:127\.\d+\.\d+\.\d+)$/.test(h);
-    const hostName = (req.headers.host ?? "").replace(/:\d+$/, "");
-    const origin = req.headers.origin;
-    const originOk = !origin || (() => { try { return loopback(new URL(origin).hostname); } catch { return false; } })();
-    if (req.method !== "POST" || !loopback(peer) || !loopback(hostName) || !originOk || req.headers[SHUTDOWN_HEADER] !== "1") {
+    if (req.method !== "POST" || !isLoopbackHost(req.socket.remoteAddress ?? "") || req.headers[SHUTDOWN_HEADER] !== "1") {
       send(res, jsonResponse(403, { error: "a shutdown request is a local POST with the x-c64re-shutdown header" }));
       return;
     }
@@ -491,9 +494,7 @@ const server = createServer((req, res) => {
   // library with its own gate, this is the one route over it, and the button
   // comes third.
   if (requestUrl.pathname === "/api/runtime/dump-target") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     void (async () => {
       try {
         const { dumpTargetFor, ensureDumpDir } = await import("../runtime/dump-location.js");
@@ -505,16 +506,14 @@ const server = createServer((req, res) => {
         // object 827 had to move out.
         send(res, jsonResponse(200, { projectDir, ...target, note: syncWarning(target.path) }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
       }
     })();
     return;
   }
 
   if (requestUrl.pathname === "/api/workspace") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
 
     try {
       sendWorkspaceSnapshot(req, res, projectDir, requestUrl.searchParams.get("fresh") === "1");
@@ -539,9 +538,7 @@ const server = createServer((req, res) => {
   // HTTP process: a third reader for the same bytes, in a process that is not even
   // the store's owner. Response shapes are unchanged — only the reader moved.
   if (requestUrl.pathname === "/api/traces") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     (async () => {
       try {
         const tracesDir = join(projectDir, "traces");
@@ -564,7 +561,7 @@ const server = createServer((req, res) => {
         }
         send(res, jsonResponse(200, { projectDir, tracesDir, count: out.length, traces: out }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
       }
     })();
     return;
@@ -575,11 +572,9 @@ const server = createServer((req, res) => {
     (async () => {
       try {
         if (!tracePath) throw new Error("path (to a trace.duckdb) is required");
-        // Resolve a project-relative path under the active project; absolute as-is.
-        const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-          ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-          : options.projectDir;
-        const abs = tracePath.startsWith("/") ? tracePath : resolve(projectDir, tracePath);
+        // Project-relative or absolute, but inside the project.
+        const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
+        const abs = requireInside(projectDir, tracePath);
         if (!existsSync(abs)) throw new Error(`trace not found: ${abs}`);
         const { traceRead, traceStoreFn } = await import("../server-tools/trace-read.js");
         if (requestUrl.pathname === "/api/trace/info") {
@@ -617,7 +612,7 @@ const server = createServer((req, res) => {
           send(res, jsonResponse(200, { path: abs, runId, family, count: rows.length, rows: rows.slice(0, limit) }));
         }
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     })();
     return;
@@ -638,9 +633,7 @@ const server = createServer((req, res) => {
     return;
   }
   if (requestUrl.pathname.startsWith("/api/graph/") && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const q = (name: string) => requestUrl.searchParams.get(name)?.trim() || undefined;
     const num = (name: string) => (q(name) !== undefined ? Number(q(name)) : undefined);
     const verb = requestUrl.pathname.slice("/api/graph/".length);
@@ -712,7 +705,7 @@ const server = createServer((req, res) => {
         send(res, jsonResponse(404, { error: `unknown graph route "${verb}"`, routes: ["find", "node", "edges", "path", "overview", "subgraph"] }));
       }
     } catch (error) {
-      send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error), projectDir }));
     } finally {
       graph?.close();
     }
@@ -720,66 +713,56 @@ const server = createServer((req, res) => {
   }
 
   if (requestUrl.pathname === "/api/findings" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.listFindings();
       send(res, jsonResponse(200, { projectDir, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/entities" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.listEntities();
       send(res, jsonResponse(200, { projectDir, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/flows" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.listFlows();
       send(res, jsonResponse(200, { projectDir, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/relations" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.listRelations();
       send(res, jsonResponse(200, { projectDir, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   // Spec 025 lineage: read the V0..Vn chain for an artifact id.
   if (requestUrl.pathname === "/api/artifact/lineage" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const artifactId = requestUrl.searchParams.get("artifactId")?.trim();
     if (!artifactId) {
       send(res, jsonResponse(400, { error: "missing artifactId query param" }));
@@ -790,54 +773,48 @@ const server = createServer((req, res) => {
       const chain = service.getLineage(artifactId);
       send(res, jsonResponse(200, { projectDir, artifactId, count: chain.length, items: chain }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   // Spec 025 R23 containers: list sub-entries for a parent artifact.
   if (requestUrl.pathname === "/api/containers" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const parentArtifactId = requestUrl.searchParams.get("parentArtifactId")?.trim() || undefined;
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.listContainerEntries(parentArtifactId);
       send(res, jsonResponse(200, { projectDir, parentArtifactId, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   // Spec 022: per-artifact workflow status matrix.
   if (requestUrl.pathname === "/api/per-artifact-status" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const items = service.getPerArtifactStatus();
       send(res, jsonResponse(200, { projectDir, count: items.length, items }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
 
   // Spec 051 Sprint 44: annotation draft endpoints.
   if (requestUrl.pathname === "/api/annotations/draft" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const draftPath = requestUrl.searchParams.get("path")?.trim();
     if (!draftPath) {
       send(res, jsonResponse(400, { error: "missing path query param" }));
       return;
     }
     try {
-      const fullPath = resolve(projectDir, draftPath);
+      const fullPath = requireInside(projectDir, draftPath);
       if (!existsSync(fullPath)) {
         send(res, jsonResponse(404, { error: "draft not found", path: fullPath }));
         return;
@@ -845,7 +822,7 @@ const server = createServer((req, res) => {
       const text = readFileSync(fullPath, "utf8");
       send(res, jsonResponse(200, { projectDir, path: draftPath, content: JSON.parse(text) }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
@@ -862,7 +839,7 @@ const server = createServer((req, res) => {
       try {
         const { resolveKeyset, conflicts, swallowedByJoystick, globalKeysetPath, projectKeysetPath } =
           await import("../input/keyset.js");
-        const projectDir = requestUrl.searchParams.get("projectDir") ?? options.projectDir;
+        const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
         const bindings = resolveKeyset({ projectDir });
         send(res, jsonResponse(200, {
           bindings,
@@ -871,7 +848,7 @@ const server = createServer((req, res) => {
           paths: { global: globalKeysetPath(), project: projectKeysetPath(projectDir) },
         }));
       } catch (e) {
-        send(res, jsonResponse(500, { error: e instanceof Error ? e.message : String(e) }));
+        send(res, jsonResponse(failureStatus(e), { error: e instanceof Error ? e.message : String(e) }));
       }
     })();
     return;
@@ -894,7 +871,7 @@ const server = createServer((req, res) => {
             action?: unknown;
             code?: string | null;
           };
-          const projectDir = payload.projectDir ?? options.projectDir;
+          const projectDir = projectOf(payload.projectDir);
           const scope = payload.scope === "global" ? "global" : "project";
           const path = scope === "global" ? globalKeysetPath() : projectKeysetPath(projectDir);
           if (!payload.action) {
@@ -909,7 +886,7 @@ const server = createServer((req, res) => {
             : clearBinding(path, action);
           send(res, jsonResponse(200, { ok: true, scope, path, bindings }));
         } catch (e) {
-          send(res, jsonResponse(500, { error: e instanceof Error ? e.message : String(e) }));
+          send(res, jsonResponse(failureStatus(e), { error: e instanceof Error ? e.message : String(e) }));
         }
       })();
     });
@@ -934,7 +911,7 @@ const server = createServer((req, res) => {
           const r = await monitorExecWithNames(input, options.projectDir, rt.runtimeWsUrl);
           send(res, jsonResponse(200, r));
         } catch (e) {
-          send(res, jsonResponse(502, { error: e instanceof Error ? e.message : String(e) }));
+          send(res, jsonResponse(failureStatus(e, 502), { error: e instanceof Error ? e.message : String(e) }));
         }
       })();
     });
@@ -947,8 +924,9 @@ const server = createServer((req, res) => {
     req.on("end", () => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; finalPath: string; payload: unknown };
-        const projectDir = payload.projectDir ?? options.projectDir;
-        const fullPath = resolve(projectDir, payload.finalPath);
+        const projectDir = projectOf(payload.projectDir);
+        const fullPath = requireInside(projectDir, payload.finalPath);
+        if (extname(fullPath).toLowerCase() !== ".json") throw new RequestRefused("annotations are saved to a .json file");
         const dir = dirname(fullPath);
         if (!existsSync(dir)) {
           send(res, jsonResponse(404, { error: `target directory missing: ${dir}` }));
@@ -957,7 +935,7 @@ const server = createServer((req, res) => {
         writeFileSync(fullPath, `${JSON.stringify(payload.payload, null, 2)}\n`, "utf8");
         send(res, jsonResponse(200, { projectDir, finalPath: fullPath, ok: true }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -982,7 +960,7 @@ const server = createServer((req, res) => {
       void (async () => {
         try {
           const payload = JSON.parse(body) as { projectDir?: string; name?: string; text?: string };
-          const projectDir = payload.projectDir ?? options.projectDir;
+          const projectDir = projectOf(payload.projectDir);
           const text = payload.text ?? "";
           // A name is a FILENAME, so it may not contain a path. Anything else would
           // let a save escape the project directory.
@@ -1010,7 +988,7 @@ const server = createServer((req, res) => {
             scenarios: parsed.scenarios.length,
           }));
         } catch (error) {
-          send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+          send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
         }
       })();
     });
@@ -1024,7 +1002,7 @@ const server = createServer((req, res) => {
     req.on("end", () => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; artifactId: string; address: number; length: number; kind: string; evidenceArtifactId?: string };
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const result = service.markSegmentConfirmed({
           artifactId: payload.artifactId,
@@ -1036,7 +1014,7 @@ const server = createServer((req, res) => {
         if (!result) { send(res, jsonResponse(404, { error: "artifact not found" })); return; }
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1048,7 +1026,7 @@ const server = createServer((req, res) => {
     req.on("end", () => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; artifactId: string; address: number; length: number; kind: string; reason: string };
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const result = service.markSegmentRejected({
           artifactId: payload.artifactId,
@@ -1060,7 +1038,7 @@ const server = createServer((req, res) => {
         if (!result) { send(res, jsonResponse(404, { error: "artifact not found" })); return; }
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1077,12 +1055,12 @@ const server = createServer((req, res) => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; subjectId: string; artifactId: string };
         if (!payload.subjectId || !payload.artifactId) { send(res, jsonResponse(400, { error: "subjectId and artifactId required" })); return; }
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const group = service.setCurrentArtifactVersion(payload.subjectId, payload.artifactId);
         send(res, jsonResponse(200, { group }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1095,12 +1073,12 @@ const server = createServer((req, res) => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; subjectId: string; artifactId: string; status?: "stale" | "missing" };
         if (!payload.subjectId || !payload.artifactId) { send(res, jsonResponse(400, { error: "subjectId and artifactId required" })); return; }
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const group = service.markArtifactVersionStatus(payload.subjectId, payload.artifactId, payload.status ?? "stale");
         send(res, jsonResponse(200, { group }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1136,7 +1114,7 @@ const server = createServer((req, res) => {
           knownIssues?: string;
           releaseNotes?: string;
         };
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         // Whitelist the goal-capture fields; ignore anything else in the body.
         const patch: Record<string, unknown> = {};
@@ -1161,7 +1139,7 @@ const server = createServer((req, res) => {
         const profile = service.saveProjectProfile(patch as never);
         send(res, jsonResponse(200, { profile }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1182,7 +1160,7 @@ const server = createServer((req, res) => {
           artifactId?: string;
         };
         if (!payload.evidence) { send(res, jsonResponse(400, { error: "evidence record required" })); return; }
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         // Spec 843 D7 — the ranges are what enters the graph as findings; the
         // artifact is only the backing file. Answer with BOTH so the UI can stop
@@ -1193,7 +1171,7 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, { artifact, findingIds }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1210,12 +1188,12 @@ const server = createServer((req, res) => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; knowledge: JoinKnowledge; artifactId?: string };
         if (!payload.knowledge?.relations) { send(res, jsonResponse(400, { error: "knowledge result required" })); return; }
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const result = persistAssetJoin(service, payload.knowledge, { artifactId: payload.artifactId });
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1228,7 +1206,7 @@ const server = createServer((req, res) => {
     req.on("end", () => {
       try {
         const payload = JSON.parse(body) as { projectDir?: string; artifactId: string; address: number; length: number; kind: string };
-        const projectDir = payload.projectDir ?? options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const result = service.clearSegmentMark({
           artifactId: payload.artifactId,
@@ -1239,16 +1217,14 @@ const server = createServer((req, res) => {
         if (!result) { send(res, jsonResponse(404, { error: "artifact not found" })); return; }
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
   }
 
   if (requestUrl.pathname === "/api/audit" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const fresh = requestUrl.searchParams.get("fresh") === "1";
     try {
       if (fresh) {
@@ -1259,7 +1235,7 @@ const server = createServer((req, res) => {
         send(res, jsonResponse(200, cached));
       }
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
@@ -1279,9 +1255,7 @@ const server = createServer((req, res) => {
             answeredByFindingId?: string;
           };
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!Array.isArray(payload.ids) || payload.ids.length === 0) {
           send(res, jsonResponse(400, { error: "ids must be a non-empty array." }));
           return;
@@ -1317,7 +1291,7 @@ const server = createServer((req, res) => {
         }
         send(res, jsonResponse(200, { updated, errors }));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1340,9 +1314,7 @@ const server = createServer((req, res) => {
           priority?: "low" | "medium" | "high" | "critical";
           scopeArtifactIds?: string[];
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!Array.isArray(payload.questionIds) || payload.questionIds.length === 0) {
           send(res, jsonResponse(400, { error: "questionIds must be a non-empty array" }));
           return;
@@ -1438,7 +1410,7 @@ const server = createServer((req, res) => {
           remainingForPhase2: remainingIds.length,
         }));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1448,9 +1420,7 @@ const server = createServer((req, res) => {
   // poll for in-flight automation work + render the per-question
   // pending badge.
   if (requestUrl.pathname === "/api/tasks/active-bulk" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const allTasks = service.listTasks();
@@ -1471,7 +1441,7 @@ const server = createServer((req, res) => {
         })),
       }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
     }
     return;
   }
@@ -1490,13 +1460,12 @@ const server = createServer((req, res) => {
           entryPoints?: string[];
           assembler?: string;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!payload.payloadId?.trim()) {
           send(res, jsonResponse(400, { error: "Missing payloadId." }));
           return;
         }
+        if (payload.outputDir) requireInside(projectDir, payload.outputDir);
         const result = await runPayloadReverseWorkflow({
           projectRoot: projectDir,
           payloadId: payload.payloadId,
@@ -1508,7 +1477,7 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1528,13 +1497,13 @@ const server = createServer((req, res) => {
           entryPoints?: string[];
           assembler?: string;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!payload.prgPath?.trim()) {
           send(res, jsonResponse(400, { error: "Missing prgPath." }));
           return;
         }
+        requireInside(projectDir, payload.prgPath);
+        if (payload.outputDir) requireInside(projectDir, payload.outputDir);
         const result = await runPrgReverseWorkflow({
           projectRoot: projectDir,
           prgPath: payload.prgPath,
@@ -1546,7 +1515,7 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1563,9 +1532,7 @@ const server = createServer((req, res) => {
           operations?: Array<"merge-fragments" | "register-artifacts" | "import-analysis" | "import-manifest" | "build-views">;
           limit?: number;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const result = repairProject(projectDir, {
           mode: payload.mode ?? "dry-run",
           operations: payload.operations,
@@ -1573,7 +1540,7 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, result));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1593,9 +1560,7 @@ const server = createServer((req, res) => {
           label?: string;
           comment?: string;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const prgAbs = safeProjectPath(projectDir, payload.prgPath);
         if (!prgAbs || !existsSync(prgAbs)) {
           send(res, jsonResponse(404, { error: "PRG not found.", prgPath: payload.prgPath }));
@@ -1621,7 +1586,7 @@ const server = createServer((req, res) => {
         writeFileSync(annotationsPath, JSON.stringify(existing, null, 2));
         send(res, jsonResponse(200, { annotationsPath, segment: entry, totalSegments: existing.segments.length }));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1634,9 +1599,7 @@ const server = createServer((req, res) => {
   // sees the live, agent-and-UI-merged state. POST routes to the same service
   // methods used by /api/segment/{confirm,reject,clear}.
   if (requestUrl.pathname === "/api/graphics-marks" && req.method === "GET") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     try {
       const service = new ProjectKnowledgeService(projectDir);
       const view = buildGraphicsView(projectDir, service);
@@ -1650,7 +1613,7 @@ const server = createServer((req, res) => {
       }
       send(res, jsonResponse(200, { projectDir, marks }));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), projectDir }));
     }
     return;
   }
@@ -1673,9 +1636,7 @@ const server = createServer((req, res) => {
           kind?: string;
           reason?: string;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!payload.itemId) {
           send(res, jsonResponse(400, { error: "Missing itemId." }));
           return;
@@ -1720,16 +1681,14 @@ const server = createServer((req, res) => {
         }
         send(res, jsonResponse(200, { projectDir, marks: map }));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
   }
 
   if (requestUrl.pathname === "/api/graphics") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     if (!existsSync(projectDir) || !statSync(projectDir).isDirectory()) {
       send(res, jsonResponse(404, { error: "Project directory not found.", projectDir }));
       return;
@@ -1748,9 +1707,7 @@ const server = createServer((req, res) => {
   }
 
   if (requestUrl.pathname === "/api/docs") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     if (!existsSync(projectDir) || !statSync(projectDir).isDirectory()) {
       send(res, jsonResponse(404, { error: "Project directory not found.", projectDir }));
       return;
@@ -1782,9 +1739,7 @@ const server = createServer((req, res) => {
           entityIds?: string[];
           artifactIds?: string[];
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!payload.title?.trim()) {
           send(res, jsonResponse(400, { error: "Missing task title." }));
           return;
@@ -1801,7 +1756,7 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, { task }));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -1827,9 +1782,7 @@ const server = createServer((req, res) => {
           answeredByFindingId?: string;
           answerSummary?: string;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         const service = new ProjectKnowledgeService(projectDir);
         const existing = payload.id
           ? service.listOpenQuestions().find((question) => question.id === payload.id)
@@ -1854,16 +1807,14 @@ const server = createServer((req, res) => {
         });
         send(res, jsonResponse(200, { question }));
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
   }
 
   if (requestUrl.pathname === "/api/document") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const path = requestUrl.searchParams.get("path")?.trim();
     if (!path) {
       send(res, jsonResponse(400, { error: "Missing path query parameter." }));
@@ -1877,15 +1828,13 @@ const server = createServer((req, res) => {
     try {
       send(res, textResponse(200, readFileSync(filePath, "utf8"), "text/markdown; charset=utf-8"));
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), path, projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), path, projectDir }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/artifact/raw") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const path = requestUrl.searchParams.get("path")?.trim();
     if (!path) {
       send(res, jsonResponse(400, { error: "Missing path query parameter." }));
@@ -1920,12 +1869,11 @@ const server = createServer((req, res) => {
         headers: {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buffer.length),
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
         },
       });
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), path, projectDir }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), path, projectDir }));
     }
     return;
   }
@@ -2024,7 +1972,6 @@ const server = createServer((req, res) => {
             headers: {
               "Content-Type": "application/octet-stream",
               "Content-Length": String(buffer.length),
-              "Access-Control-Allow-Origin": "*",
               "Cache-Control": "no-store",
               "X-Depacker": packer,
               "X-Load-Address": loadAddress !== undefined ? `$${loadAddress.toString(16).toUpperCase().padStart(4, "0")}` : "",
@@ -2061,9 +2008,7 @@ const server = createServer((req, res) => {
           chain?: Array<{ track: number; sector: number; offsetInSector?: number; length?: number }>;
           stripLoadAddress?: boolean;
         };
-        const projectDir = payload.projectDir?.trim()
-          ? resolve(process.cwd(), payload.projectDir)
-          : options.projectDir;
+        const projectDir = projectOf(payload.projectDir);
         if (!payload.path || !Array.isArray(payload.chain) || payload.chain.length === 0) {
           send(res, jsonResponse(400, { error: "path and non-empty chain[] required" }));
           return;
@@ -2103,12 +2048,11 @@ const server = createServer((req, res) => {
           headers: {
             "Content-Type": "application/octet-stream",
             "Content-Length": String(buffer.length),
-            "Access-Control-Allow-Origin": "*",
             "Cache-Control": "no-store",
           },
         });
       } catch (error) {
-        send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+        send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
       }
     });
     return;
@@ -2119,9 +2063,7 @@ const server = createServer((req, res) => {
     // chain starting at the given track/sector. Used by the disk-file
     // hex view so the user sees the ASSEMBLED file, not just the first
     // physical sector.
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const path = requestUrl.searchParams.get("path")?.trim();
     const trackParam = requestUrl.searchParams.get("track");
     const sectorParam = requestUrl.searchParams.get("sector");
@@ -2167,20 +2109,17 @@ const server = createServer((req, res) => {
         headers: {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buffer.length),
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
         },
       });
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), path }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), path }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/disk/sector-bytes") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const path = requestUrl.searchParams.get("path")?.trim();
     const trackParam = requestUrl.searchParams.get("track");
     const sectorParam = requestUrl.searchParams.get("sector");
@@ -2217,12 +2156,11 @@ const server = createServer((req, res) => {
         headers: {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buffer.length),
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
         },
       });
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), path }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), path }));
     }
     return;
   }
@@ -2232,9 +2170,7 @@ const server = createServer((req, res) => {
   // sectors are zero-filled so byte offsets stay aligned to sector*256. The
   // client builds per-sector separators from the fixed 256-byte stride.
   if (requestUrl.pathname === "/api/disk/track-bytes") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     const path = requestUrl.searchParams.get("path")?.trim();
     const trackParam = requestUrl.searchParams.get("track");
     if (!path || !trackParam) {
@@ -2270,20 +2206,17 @@ const server = createServer((req, res) => {
           "Content-Type": "application/octet-stream",
           "Content-Length": String(buffer.length),
           "X-Sector-Count": String(sectorCount),
-          "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
         },
       });
     } catch (error) {
-      send(res, jsonResponse(500, { error: error instanceof Error ? error.message : String(error), path }));
+      send(res, jsonResponse(failureStatus(error), { error: error instanceof Error ? error.message : String(error), path }));
     }
     return;
   }
 
   if (requestUrl.pathname === "/api/marks") {
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     if (req.method === "GET") {
       const filter = requestUrl.searchParams.get("status");
       const all = loadMarks(projectDir);
@@ -2318,7 +2251,7 @@ const server = createServer((req, res) => {
           saveMarks(projectDir, all);
           send(res, jsonResponse(200, { mark }));
         } catch (error) {
-          send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+          send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
         }
       });
       return;
@@ -2345,9 +2278,7 @@ const server = createServer((req, res) => {
 
   if (requestUrl.pathname.startsWith("/api/marks/")) {
     const id = requestUrl.pathname.slice("/api/marks/".length);
-    const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-      ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!)
-      : options.projectDir;
+    const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
     if (req.method === "PATCH") {
       let body = "";
       req.on("data", (chunk) => { body += chunk; });
@@ -2364,7 +2295,7 @@ const server = createServer((req, res) => {
           saveMarks(projectDir, all);
           send(res, jsonResponse(200, { mark: all[index] }));
         } catch (error) {
-          send(res, jsonResponse(400, { error: error instanceof Error ? error.message : String(error) }));
+          send(res, jsonResponse(failureStatus(error, 400), { error: error instanceof Error ? error.message : String(error) }));
         }
       });
       return;
@@ -2380,9 +2311,7 @@ const server = createServer((req, res) => {
 
   if (requestUrl.pathname === "/api/registration-delta") {
     try {
-      const projectDir = requestUrl.searchParams.get("projectDir")?.trim()
-        ? resolve(process.cwd(), requestUrl.searchParams.get("projectDir")!.trim())
-        : options.projectDir;
+      const projectDir = projectOf(requestUrl.searchParams.get("projectDir"));
       const delta = scanRegistrationDelta(projectDir, 50);
       const service = new ProjectKnowledgeService(projectDir);
       const unimported = findUnimportedAnalysisArtifacts(service);
@@ -2392,7 +2321,7 @@ const server = createServer((req, res) => {
         unimportedAnalysisExamples: unimported.slice(0, 10).map((u) => u.relativePath),
       }));
     } catch (e) {
-      send(res, jsonResponse(500, { error: e instanceof Error ? e.message : String(e) }));
+      send(res, jsonResponse(failureStatus(e), { error: e instanceof Error ? e.message : String(e) }));
     }
     return;
   }
@@ -2435,7 +2364,7 @@ const server = createServer((req, res) => {
 await registerSelf({ kind: "ui-server", port: options.port, project: options.projectDir });
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(0));
 
-server.listen(options.port, () => {
+server.listen(options.port, UI_BIND_HOST, () => {
   console.log(`workspace-ui server listening on http://127.0.0.1:${options.port}`);
   console.log(`default project: ${options.projectDir}`);
   if (!hasUiDist || options.apiOnly) {

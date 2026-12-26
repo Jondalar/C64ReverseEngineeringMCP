@@ -271,6 +271,7 @@
     "smoke:923-ui": "node scripts/ensure-built.mjs mcp && node scripts/ensure-built.mjs ui && node scripts/smoke-923-ui.mjs",
     "smoke:923-tools": "node scripts/ensure-built.mjs mcp && node scripts/smoke-923-tools.mjs",
     "smoke:896-static": "node scripts/ensure-built.mjs all && node scripts/smoke-896-static.mjs",
+    "smoke:ui-local-only": "node scripts/ensure-built.mjs mcp && node scripts/smoke-ui-server-local-only.mjs",
     "smoke:ui-launcher": "node scripts/ensure-built.mjs mcp && node scripts/smoke-ui-launcher.mjs",
     "smoke:model-router": "node scripts/smoke-model-router.mjs",
     "e2e:827": "node scripts/ensure-built.mjs mcp && node scripts/e2e-827-trace-location.mjs",
