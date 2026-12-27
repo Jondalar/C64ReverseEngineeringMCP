@@ -2,9 +2,9 @@
 // found, plain `npm` only on macOS/Linux, and on Windows a clear refusal instead of EINVAL.
 import { execFileSync } from "node:child_process";
 import { join, win32 } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const ROOT = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const { findNpmCli } = await import(pathToFileURL(join(ROOT, "dist/lib/npm-cli.js")).href);
 
 let pass = 0, fail = 0;

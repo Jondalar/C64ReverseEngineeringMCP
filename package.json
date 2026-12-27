@@ -88,6 +88,7 @@
     "e2e:coverage-owner-case": "node scripts/ensure-built.mjs mcp && node scripts/e2e-coverage-owner-case.mjs",
     "e2e:coverage-human-segment-kind": "node scripts/ensure-built.mjs mcp && node scripts/e2e-coverage-human-segment-kind.mjs",
     "e2e:877-teeth": "node scripts/e2e-877-teeth.mjs",
+    "check:file-url-paths": "node scripts/ensure-built.mjs mcp && node scripts/check-file-url-paths.mjs",
     "check:esm-require": "node scripts/check-esm-require.mjs",
     "dev": "tsx watch src/cli.ts",
     "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p pipeline/tsconfig.json && node scripts/fix-pipeline-ext.mjs && node scripts/ensure-built.mjs --stamp",
