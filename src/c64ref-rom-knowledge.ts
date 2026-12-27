@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface C64RefSourceSpec {
   id: string;
@@ -571,8 +572,8 @@ export async function buildDefaultC64RefRomKnowledge(repoRoot: string): Promise<
   return buildC64RefRomKnowledge(defaultC64RefKnowledgePath(resolve(repoRoot)));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const repoRoot = resolve(dirname(new URL(import.meta.url).pathname), "..");
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const outputPath = process.argv[2] ? resolve(process.argv[2]) : defaultC64RefKnowledgePath(repoRoot);
   buildC64RefRomKnowledge(outputPath)
     .then((knowledge) => {

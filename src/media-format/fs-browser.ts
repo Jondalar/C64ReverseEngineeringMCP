@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { join, resolve, extname, basename } from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 
 // File extensions that are supported + deferred.
 const MEDIA_EXTS_ACTIVE = new Set([".d64", ".g64", ".d81", ".d71", ".g71", ".crt", ".prg", ".vsf"]);
@@ -42,7 +43,7 @@ export interface FsBrowseResult {
 // Absolute path to the package root. NOTE the depth is tied to THIS file s
 // location: dist/media-format/ -> dist/ -> repo root. It was ../../../../ while
 // this lived two levels deeper before Spec 806 P1 moved it here.
-const PACKAGE_ROOT = resolve(new URL("../../", import.meta.url).pathname);
+const PACKAGE_ROOT = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 
 /** Resolve the user-added roots list from ~/.config/c64re/media-roots.json */
 function loadUserRoots(): string[] {

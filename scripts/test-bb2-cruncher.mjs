@@ -15,7 +15,7 @@ import { execSync } from "node:child_process";
 import { join } from "node:path";
 import { testTmpDir } from "./lib/neutral-tmp.mjs";
 
-const repoRoot = new URL("..", import.meta.url).pathname;
+const repoRoot = new URL("..", import.meta.url).href;
 const cruncher = await import(`${repoRoot}dist/byteboozer-cruncher.js`);
 const lykiaEncoder = await import(`${repoRoot}dist/byteboozer-lykia-encoder.js`);
 const lykiaDecoder = await import(`${repoRoot}dist/byteboozer-lykia-decoder.js`);
