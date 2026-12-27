@@ -44,12 +44,13 @@ const NAME_ALIASES = new Map([
 ]);
 
 // Ids that are deliberately not mainline. Each must SAY so in its comment, and the
-// identity rule is applied to them in reverse: they must be absent upstream. 87-89 are
-// the private ids TRX64, TRX_CRT_cli, C64RE and TRX64-Ultimate share (2026-10-03).
+// identity rule is applied to them in reverse: they must be absent upstream. These are
+// private ids TRX64, TRX_CRT_cli, C64RE and TRX64-Ultimate share (2026-10-03). GMod4 was 87
+// until VICE 3.11 allocated that id to Magic Desk Plus.
 const FORK_IDS = new Map([
-  [87, { mustBeUnallocated: true, note: "private allocation (GMod4) — upstream CARTRIDGE_LAST is 86" }],
-  [88, { mustBeUnallocated: true, note: "private allocation (C64MegaCart) — upstream CARTRIDGE_LAST is 86" }],
-  [89, { mustBeUnallocated: true, note: "private allocation (TwoMegabyter) — upstream CARTRIDGE_LAST is 86" }],
+  [88, { mustBeUnallocated: true, note: "private allocation (C64MegaCart) — upstream CARTRIDGE_LAST is 87" }],
+  [89, { mustBeUnallocated: true, note: "private allocation (TwoMegabyter) — upstream CARTRIDGE_LAST is 87" }],
+  [91, { mustBeUnallocated: true, note: "private allocation (GMod4) — upstream CARTRIDGE_LAST is 87" }],
 ]);
 
 const fails = [];

@@ -1341,10 +1341,12 @@ interface CartTypeProfile {
 // makes that checkable rather than a matter of trust. Corrected 2026-08-11 — id 71
 // was labelled with a wrong name: 71 is BlackBox 9 (`cartridge.h:262`).
 //
-// PRIVATE IDS above `CARTRIDGE_LAST` (86, `cartridge.h:278`), shared by TRX64,
-// TRX_CRT_cli, C64RE and TRX64-Ultimate since 2026-10-03: 87 = GMod4,
-// 88 = C64MegaCart, 89 = TwoMegabyter (no row: no implementation reads it yet). They
-// collide the day upstream allocates them. C64MegaCart used to be 61, as in the
+// PRIVATE IDS above `CARTRIDGE_LAST` (87 in VICE 3.11, `cartridge.h:292`), shared by
+// TRX64, TRX_CRT_cli, C64RE and TRX64-Ultimate since 2026-10-03: 88 = C64MegaCart,
+// 89 = TwoMegabyter, 90 = EasyFlash 3 (no row here), 91 = GMod4. They collide the day
+// upstream allocates them. GMod4 was 87 until VICE 3.11 gave that id to Magic Desk Plus
+// (`cartridge.h:291`); `cartTypeProfile` still reads the images made before the move.
+// C64MegaCart used to be 61, as in the
 // martinpiper fork, but mainline VICE says 61 is MAX Basic (`cartridge.h:252`), and
 // no image with 61 existed in the owner's tree when it moved.
 const CART_TYPE_PROFILES: Record<number, CartTypeProfile> = {
@@ -1392,17 +1394,25 @@ const CART_TYPE_PROFILES: Record<number, CartTypeProfile> = {
   // megabyter.c:103 — MX29F800CB, $DE00 bank (A1 clear) / $DE02 mode (A1 set),
   // 128 × 8K ROML. Mode 2 is the kill; flash programs only in mode 3 (ULTIMAX).
   86: { hardwareTypeName: "Protovision MegaByter", slotsPerBank: 1, bankSize: 0x2000, hasRomh: false, hasEeprom: false, isUltimax: false, canFlash: true },
-  // PRIVATE id, see the note above. TRX64 `cart.rs` Gmod4Mapper: two banking
-  // CONTEXTS × two windows = four bank registers, $E000 permanently bank 0 so the
-  // cart owns the IRQ/NMI vectors, fake ultimax, SPI flash with 64 KiB erase blocks.
-  87: { hardwareTypeName: "GMod4",           slotsPerBank: 2, bankSize: 0x2000, hasRomh: true,  hasEeprom: false, isUltimax: true,  canFlash: true,  eepromKindHint: "SPI flash" },
   // PRIVATE id, see the note above. TRX64 `cart.rs` C64MegaCartMapper: $DE00 bank
   // bits 0-7 + $DF00 bits 8-13 and mode; programs only in ultimax via $E000.
   88: { hardwareTypeName: "C64MegaCart",     slotsPerBank: 1, bankSize: 0x2000, hasRomh: true,  hasEeprom: false, isUltimax: true,  canFlash: true },
   // PRIVATE id, see the note above. TRX64 `cart.rs` TwoMegabyterMapper: MX29F016, $DE00 bank
   // (A1 clear) / $DE02 mode (A1 set), 128 banks of 16K = ROML + ROMH, boots in 16K.
   89: { hardwareTypeName: "Protovision TwoMegabyter", slotsPerBank: 2, bankSize: 0x2000, hasRomh: true, hasEeprom: false, isUltimax: false, canFlash: true },
+  // PRIVATE id, see the note above. TRX64 `cart.rs` Gmod4Mapper: two banking
+  // CONTEXTS × two windows = four bank registers, $E000 permanently bank 0 so the
+  // cart owns the IRQ/NMI vectors, fake ultimax, SPI flash with 64 KiB erase blocks.
+  91: { hardwareTypeName: "GMod4",           slotsPerBank: 2, bankSize: 0x2000, hasRomh: true,  hasEeprom: false, isUltimax: true,  canFlash: true,  eepromKindHint: "SPI flash" },
 };
+
+/** The row for a CRT header. An 87 with EXROM 1 / GAME 0 is a GMod4 made before it moved to 91:
+ *  Magic Desk Plus, the 87 of VICE 3.11, has EXROM 0 / GAME 1. */
+function cartTypeProfile(hardwareType: number | undefined, exrom: number | undefined, game: number | undefined): CartTypeProfile | undefined {
+  if (hardwareType === undefined) return undefined;
+  if (hardwareType === 87 && exrom === 1 && game === 0) return CART_TYPE_PROFILES[91];
+  return CART_TYPE_PROFILES[hardwareType];
+}
 
 function classifyChipSlot(loadAddress: number, isUltimax: boolean): "ROML" | "ROMH" | "ULTIMAX_ROMH" | "OTHER" {
   if (loadAddress === 0x8000 || loadAddress === 0x9000) return "ROML";
@@ -2016,7 +2026,7 @@ function deriveSlotLayout(
   totalRomBytes: number;
 } {
   const ultimaxByLines = exrom === 1 && game === 0;
-  const profile = hardwareType !== undefined ? CART_TYPE_PROFILES[hardwareType] : undefined;
+  const profile = cartTypeProfile(hardwareType, exrom, game);
   const distinctBanks = new Set(chips.map((chip) => chip.bank));
   const totalRomBytes = chips.reduce((sum, chip) => sum + chip.size, 0);
   const isUltimax = profile?.isUltimax ?? ultimaxByLines;
@@ -2168,7 +2178,7 @@ export function buildCartridgeLayoutView(context: ViewBuildContext): CartridgeLa
       if (!manifest?.header || !Array.isArray(manifest.chips) || !manifest.banks) {
         return undefined;
       }
-      const profile = manifest.header.hardwareType !== undefined ? CART_TYPE_PROFILES[manifest.header.hardwareType] : undefined;
+      const profile = cartTypeProfile(manifest.header.hardwareType, manifest.header.exrom, manifest.header.game);
       const slotLayoutBase = deriveSlotLayout(manifest.header.hardwareType, manifest.header.exrom, manifest.header.game, manifest.chips.map((chip) => ({
         bank: chip.bank ?? 0,
         loadAddress: chip.load_address ?? 0,
