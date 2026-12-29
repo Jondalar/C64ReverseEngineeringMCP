@@ -261,6 +261,13 @@ want to send code.
 I will not answer feature requests without sample code / structured requirements and I
 have no capabilities to give real support.
 
+## Security
+
+C64RE is a hobby project. It is not an enterprise system, it is not built for professional
+use, and security is not a focus. The workbench and the runtime have no login. Run them on
+your own machine, in a network you trust. If you run them in a network that is not safe, you
+do so at your own risk.
+
 ---
 
 ## License
@@ -277,6 +284,9 @@ elysium64 (MIT), an interactive VIC-II guide for C64 coders. Thank you. vicspect
 Linus Åkesson's VIC-II timing chart and MISC notes and Christian Bauer's VIC-II article, and the
 raster techniques the view names (FLI, FLD, linecrunch, DMA delay, open borders, sprite crunch)
 are named after them. The data in the view is the emulation's own, not a model.
+
+Thank you to F1Security Team HLML (@HLMLSAMDO), who found that the workbench server could read
+and write files outside the project, and reported it privately. Fixed in 0.12.2.
 
 Further notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 **ROMs and third-party media** are not part of this license. Commodore ROM images,
