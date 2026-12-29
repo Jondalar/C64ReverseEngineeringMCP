@@ -122,6 +122,7 @@
     "e2e:inventory-truth": "node scripts/ensure-built.mjs mcp && node scripts/e2e-inventory-truth.mjs",
     "e2e:replay-determinism": "node scripts/ensure-built.mjs mcp && node scripts/e2e-replay-determinism.mjs",
     "e2e:810": "node scripts/e2e-810-scenarios.mjs",
+    "e2e:scenario-fire2": "node scripts/ensure-built.mjs mcp && node scripts/e2e-scenario-fire2.mjs",
     "smoke:813": "node scripts/ensure-built.mjs mcp && node scripts/smoke-813-observers-and-regions.mjs",
     "smoke:812": "node scripts/ensure-built.mjs mcp && node scripts/smoke-812-scene-reel.mjs",
     "check:wiki": "node scripts/ensure-built.mjs mcp && node scripts/gen-tool-surface-inventory.mjs --quiet && node scripts/check-wiki.mjs",

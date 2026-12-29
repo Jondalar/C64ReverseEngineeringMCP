@@ -37,6 +37,7 @@
 import { existsSync } from "node:fs";
 import type { Step, Predicate, Check, SeriesRead } from "../project-knowledge/scenario-gherkin.js";
 import { waitCycles } from "../project-knowledge/scenario-gherkin.js";
+import { JoystickInput } from "./joystick-input.js";
 import {
   joinChunks, screenShows, screenCodesToRows, SCREEN_COLS, SCREEN_ROWS,
   type RegionLens, type RegionRange,
@@ -350,6 +351,7 @@ export async function runSandbox(opts: SandboxRunOptions): Promise<SandboxRunRes
   };
   const at_ = (cycle: number | undefined, params: Record<string, unknown>): Record<string, unknown> =>
     cycle === undefined ? params : { ...params, at_cycle: cycle };
+  const joystick = new JoystickInput((method, params) => call(method, params), "sandbox");
   const offsetNote = (press: number | undefined): string => (press === undefined ? "" : `, at cycle ${press}`);
 
   /** Moves the schedule to where a probe left the machine. */
@@ -524,28 +526,24 @@ export async function runSandbox(opts: SandboxRunOptions): Promise<SandboxRunRes
 
         case "joystickDown": {
           const press = pressAt(i, step.text);
-          const set: Record<string, unknown> = { port: step.port, source: "sandbox" };
-          for (const d of step.directions) set[d] = true;
-          await call("session/joystick_set", at_(press, set));
+          await joystick.press(step.port, step.directions, step.text, press);
           log.push(`${i}: ${step.text} (held until its release${offsetNote(press)})`);
           break;
         }
 
         case "joystickUp": {
           const press = pressAt(i, step.text);
-          await call("session/joystick_clear", at_(press, { port: step.port }));
+          await joystick.release(step.port, press);
           log.push(`${i}: ${step.text}${offsetNote(press)}`);
           break;
         }
 
         case "joystick": {
           const press = pressAt(i, step.text, step.frames);
-          const set: Record<string, unknown> = { port: step.port, source: "sandbox" };
-          for (const d of step.directions) set[d] = true;
-          await call("session/joystick_set", at_(press, set));
-          if (press !== undefined) await call("session/joystick_clear", at_(press + step.frames * F, { port: step.port }));
+          await joystick.press(step.port, step.directions, step.text, press);
+          if (press !== undefined) await joystick.release(step.port, press + step.frames * F);
           await runCycles(step.frames * F);
-          if (press === undefined) await call("session/joystick_clear", { port: step.port });
+          if (press === undefined) await joystick.release(step.port);
           log.push(`${i}: ${step.text} (held, then released${offsetNote(press)})`);
           break;
         }
