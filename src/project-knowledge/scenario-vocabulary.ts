@@ -149,7 +149,7 @@ export const VOCABULARY: readonly VocabularyEntry[] = [
     kind: "joystick",
     form: "And I hold joystick <1|2> <directions> for <n> frames",
     sample: "And I hold joystick 2 down and fire for 3 frames",
-    doc: "A press that states how long it is HELD. A press with no end is the defect this notation refuses.",
+    doc: "A press that states how long it is HELD. A press with no end is the defect this notation refuses. Directions: up, down, left, right, fire, and fire2 / fire3 for the extra buttons of a pad (POT X / POT Y).",
   },
   {
     section: "step",

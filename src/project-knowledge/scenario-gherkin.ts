@@ -332,7 +332,9 @@ export function parseSeriesReads(specs: readonly string[]): { reads: SeriesRead[
   return { reads };
 }
 
-export type JoyDirection = "up" | "down" | "left" | "right" | "fire";
+/** `fire2` / `fire3` are the second and third fire button of a two- or three-button pad: not on
+ *  the CIA port like the rest, but on the port's POT X / POT Y line (`$D419` / `$D41A`). */
+export type JoyDirection = "up" | "down" | "left" | "right" | "fire" | "fire2" | "fire3";
 
 /**
  * Spec 814 §9.1 — the step kinds, as DATA.
@@ -566,7 +568,7 @@ export function waitCycles(step: Extract<Step, { kind: "wait" }>, cyclesPerFrame
   return step.unit === "cycles" ? step.count : step.count * cyclesPerFrame;
 }
 
-const JOY_DIRECTIONS: readonly JoyDirection[] = ["up", "down", "left", "right", "fire"];
+const JOY_DIRECTIONS: readonly JoyDirection[] = ["up", "down", "left", "right", "fire", "fire2", "fire3"];
 
 /**
  * `{RETURN}`, `{QUOTE}`, `{SPACE}`, `{CLEAR}` inside a typed string.

@@ -201,6 +201,17 @@ prevent.
 
 Directions: `up`, `down`, `left`, `right`, `fire`. Ports 1 and 2.
 
+`fire2` and `fire3` are the extra buttons of a two- or three-button pad. They are not on the
+CIA port: they pull the port's POT X / POT Y line low, so a program reads them in `$D419` /
+`$D41A` (0 = pressed, `$FF` = open) once CIA 1 has selected the port. They combine with the rest:
+
+```gherkin
+  And I hold joystick 2 right and fire2 for 10 frames
+```
+
+They cannot take an input offset (`--input-offset`, `--jitter-seed`, `--sweep`); such a run is
+refused.
+
 ## Something happening while something is held
 
 A `hold … for N frames` runs the machine for its N frames, so nothing else can happen
